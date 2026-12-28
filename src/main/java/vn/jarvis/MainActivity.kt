@@ -58,7 +58,7 @@ class MainActivity : Activity() {
 
         // 1. Hình duy nhất ở chính giữa màn hình (bấm vào hình để NÓI)
         imgJarvis = ImageView(this).apply {
-            val resId = resources.getIdentifier("bg_jarvis", "drawable", packageName)
+            val resId = resources.getIdentifier("bg_reactor", "drawable", packageName)
             if (resId != 0) setImageResource(resId)
             scaleType = ImageView.ScaleType.FIT_CENTER
             setOnClickListener { listen() }
