@@ -36,8 +36,11 @@ class MainActivity : Activity() {
     private lateinit var log: TextView
     private lateinit var input: EditText
     private lateinit var imgReactor: ImageView
+    private lateinit var powerBox: LinearLayout
+    private lateinit var tvPowerTitle: TextView
     private lateinit var tvPowerPct: TextView
     private lateinit var tvPowerState: TextView
+    private lateinit var btnSend: TextView
     private var spinAnim: ObjectAnimator? = null
     private var player: MediaPlayer? = null
     private var speech: SpeechRecognizer? = null
@@ -49,7 +52,19 @@ class MainActivity : Activity() {
     private var isActive = true
 
     private val prefs by lazy { getSharedPreferences("cfg", MODE_PRIVATE) }
-    private val fields = listOf(
+
+    // 7 màu tiêu chuẩn (Đỏ, Cam, Vàng, Lục, Lam, Chàm, Tím)
+    private val themeColors = listOf(
+        "Đỏ" to "#FF3B30",
+        "Cam" to "#FF9500",
+        "Vàng" to "#FFCC00",
+        "Lục" to "#34C759",
+        "Lam (Mặc định)" to "#00E5FF",
+        "Chàm" to "#5856D6",
+        "Tím" to "#AF52DE"
+    )
+
+    private val apiFields = listOf(
         Triple("groq", "Khóa API Groq", ""),
         Triple("model", "Mô hình Groq", "openai/gpt-oss-120b"),
         Triple("lar", "Khóa API LaRouter", ""),
@@ -58,7 +73,14 @@ class MainActivity : Activity() {
     )
 
     private fun cfg(k: String) = prefs.getString(k, null)?.takeIf { it.isNotBlank() }
-        ?: fields.first { it.first == k }.third
+        ?: apiFields.firstOrNull { it.first == k }?.third ?: ""
+
+    private fun getAccentColor(): Int {
+        val hex = prefs.getString("theme_color", "#00E5FF") ?: "#00E5FF"
+        return try { Color.parseColor(hex) } catch (_: Exception) { Color.parseColor("#00E5FF") }
+    }
+
+    private fun getMemoryText(): String = prefs.getString("permanent_memory", "")?.trim() ?: ""
 
     // Cập nhật % pin thực tế vào ô vuông POWER
     private val batteryReceiver = object : BroadcastReceiver() {
@@ -80,11 +102,7 @@ class MainActivity : Activity() {
         hideSystemBars()
 
         val d = resources.displayMetrics.density
-        val cyan = Color.parseColor("#00E5FF")
-
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-        }
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
         // 1. LOGO ARC REACTOR (bg_reactor.png) Ở CHÍNH GIỮA — XOAY TRÒN LIÊN TỤC
         imgReactor = ImageView(this).apply {
@@ -107,28 +125,20 @@ class MainActivity : Activity() {
         }
         val reactorSize = (260 * d).toInt()
         root.addView(imgReactor, FrameLayout.LayoutParams(reactorSize, reactorSize, Gravity.CENTER))
-
-        // Bắt đầu xoay logo liên tục ngay khi mở app
         startSpinning()
 
-        // 2. Ô VUÔNG GHI POWER (HIỂN THỊ % PIN THIẾT BỊ) GIỮ NGUYÊN BÊN PHẢI
-        val powerBox = LinearLayout(this).apply {
+        // 2. Ô VUÔNG GHI POWER (HIỂN THỊ % PIN THIẾT BỊ)
+        powerBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding((10 * d).toInt(), (8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = 6 * d
-                setColor(Color.parseColor("#CC051318"))
-                setStroke((1.5f * d).toInt(), cyan)
-            }
         }
-        powerBox.addView(TextView(this).apply {
+        tvPowerTitle = TextView(this).apply {
             text = "POWER"
-            setTextColor(cyan)
             textSize = 9f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             gravity = Gravity.CENTER
-        })
+        }
         tvPowerPct = TextView(this).apply {
             text = "--%"
             setTextColor(Color.WHITE)
@@ -139,11 +149,11 @@ class MainActivity : Activity() {
         }
         tvPowerState = TextView(this).apply {
             text = "ONLINE"
-            setTextColor(Color.parseColor("#00FFCC"))
             textSize = 8f
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
         }
+        powerBox.addView(tvPowerTitle)
         powerBox.addView(tvPowerPct)
         powerBox.addView(tvPowerState)
         root.addView(powerBox, FrameLayout.LayoutParams((74 * d).toInt(), -2, Gravity.END or Gravity.CENTER_VERTICAL).apply {
@@ -178,14 +188,13 @@ class MainActivity : Activity() {
         topBar.addView(btnSettings)
         root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        // 4. KHUNG CHỮ & Ô NHẬP LỆNH GỌN Ở DƯỚI CÙNG
+        // 4. KHUNG CHỮ & Ô NHẬP LỆNH DƯỚI CÙNG
         val bottomBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding((18 * d).toInt(), (8 * d).toInt(), (18 * d).toInt(), (20 * d).toInt())
         }
         log = TextView(this).apply {
             textSize = 14f
-            setTextColor(Color.parseColor("#CC00E5FF"))
             gravity = Gravity.CENTER
             text = "Đang khởi động chế độ đối thoại 1-1..."
         }
@@ -213,10 +222,9 @@ class MainActivity : Activity() {
             }
             setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt())
         }
-        val btnSend = TextView(this).apply {
+        btnSend = TextView(this).apply {
             text = "Gửi"
             textSize = 14f
-            setTextColor(cyan)
             setPadding((14 * d).toInt(), (10 * d).toInt(), (6 * d).toInt(), (10 * d).toInt())
             setOnClickListener {
                 val q = input.text.toString().trim()
@@ -234,6 +242,8 @@ class MainActivity : Activity() {
         root.addView(bottomBox, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
 
+        applyThemeColor()
+        loadHistory()
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         initSpeech()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -243,7 +253,131 @@ class MainActivity : Activity() {
         }
     }
 
-    // Ẩn thanh trạng thái & thanh điều hướng để app Full màn hình 100%
+    // Áp dụng màu sắc giao diện theo lựa chọn trong Cài đặt
+    private fun applyThemeColor() {
+        val d = resources.displayMetrics.density
+        val accent = getAccentColor()
+        powerBox.background = GradientDrawable().apply {
+            cornerRadius = 6 * d
+            setColor(Color.parseColor("#CC051318"))
+            setStroke((1.5f * d).toInt(), accent)
+        }
+        tvPowerTitle.setTextColor(accent)
+        tvPowerState.setTextColor(accent)
+        log.setTextColor(accent)
+        btnSend.setTextColor(accent)
+        // Phủ sắc thái màu nhẹ lên logo Arc Reactor (giữ nguyên độ sáng nếu là màu Lam mặc định)
+        if (prefs.getString("theme_color", "#00E5FF") == "#00E5FF") {
+            imgReactor.clearColorFilter()
+        } else {
+            imgReactor.setColorFilter(accent, PorterDuff.Mode.MULTIPLY)
+        }
+    }
+
+    // Lưu & khôi phục lịch sử hội thoại cố định trên máy
+    private fun saveHistory() {
+        val arr = JSONArray()
+        history.forEach { arr.put(it) }
+        prefs.edit().putString("chat_history", arr.toString()).apply()
+    }
+
+    private fun loadHistory() {
+        try {
+            val raw = prefs.getString("chat_history", null) ?: return
+            val arr = JSONArray(raw)
+            history.clear()
+            for (i in 0 until arr.length()) history.add(arr.getJSONObject(i))
+        } catch (_: Exception) {}
+    }
+
+    // CÀI ĐẶT RÚT GỌN: 3 mục (API | Bộ nhớ cố định | Màu sắc 7 màu)
+    private fun settings() {
+        stopListening()
+        val items = arrayOf("1. API & Giọng nói", "2. Bộ nhớ lưu trữ cố định", "3. Màu sắc giao diện (7 màu)")
+        AlertDialog.Builder(this)
+            .setTitle("Cài đặt JARVIS")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showApiDialog()
+                    1 -> showMemoryDialog()
+                    2 -> showColorDialog()
+                }
+            }
+            .setNegativeButton("Đóng") { _, _ -> if (autoChat) scheduleListen(500) }
+            .setOnCancelListener { if (autoChat) scheduleListen(500) }
+            .show()
+    }
+
+    private fun showApiDialog() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 24, 48, 16) }
+        val edits = apiFields.map { (k, label, _) ->
+            box.addView(TextView(this).apply { text = label; setPadding(0, 12, 0, 4) })
+            k to EditText(this).apply {
+                setSingleLine(); setText(cfg(k))
+                if (k == "groq" || k == "lar") inputType = 129
+                box.addView(this)
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("API & Giọng nói")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Lưu") { _, _ ->
+                prefs.edit().apply { edits.forEach { putString(it.first, it.second.text.toString().trim()) } }.apply()
+                say("Đã lưu cấu hình API.")
+                if (autoChat) scheduleListen(500)
+            }
+            .setNegativeButton("Hủy") { _, _ -> if (autoChat) scheduleListen(500) }
+            .show()
+    }
+
+    private fun showMemoryDialog() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 24, 48, 16) }
+        box.addView(TextView(this).apply {
+            text = "Thông tin JARVIS luôn ghi nhớ cố định (tên bạn, thói quen, cách xưng hô...):"
+            setPadding(0, 0, 0, 12)
+        })
+        val edit = EditText(this).apply {
+            setText(getMemoryText())
+            hint = "Ví dụ: Gọi tôi là Hoàng, trả lời ngắn gọn, tôi là sinh viên Tự động hóa."
+            minLines = 5
+            gravity = Gravity.TOP or Gravity.START
+        }
+        box.addView(edit)
+        AlertDialog.Builder(this)
+            .setTitle("Bộ nhớ lưu trữ cố định")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Lưu bộ nhớ") { _, _ ->
+                prefs.edit().putString("permanent_memory", edit.text.toString().trim()).apply()
+                say("Đã cập nhật bộ nhớ cố định.")
+                if (autoChat) scheduleListen(500)
+            }
+            .setNeutralButton("Xóa lịch sử chat") { _, _ ->
+                history.clear()
+                prefs.edit().remove("chat_history").apply()
+                say("Đã xóa lịch sử trò chuyện.")
+                if (autoChat) scheduleListen(500)
+            }
+            .setNegativeButton("Hủy") { _, _ -> if (autoChat) scheduleListen(500) }
+            .show()
+    }
+
+    private fun showColorDialog() {
+        val names = themeColors.map { it.first }.toTypedArray()
+        val currentHex = prefs.getString("theme_color", "#00E5FF")
+        val checkedIdx = themeColors.indexOfFirst { it.second.equals(currentHex, true) }.coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Chọn màu giao diện")
+            .setSingleChoiceItems(names, checkedIdx) { dialog, which ->
+                prefs.edit().putString("theme_color", themeColors[which].second).apply()
+                applyThemeColor()
+                say("Đã đổi màu sang ${themeColors[which].first}.")
+                dialog.dismiss()
+                if (autoChat) scheduleListen(500)
+            }
+            .setNegativeButton("Hủy") { _, _ -> if (autoChat) scheduleListen(500) }
+            .show()
+    }
+
     @Suppress("DEPRECATION")
     private fun hideSystemBars() {
         window.decorView.systemUiVisibility = (
@@ -272,9 +406,7 @@ class MainActivity : Activity() {
         if (spinAnim?.isRunning != true) spinAnim?.start()
     }
 
-    private fun say(s: String) {
-        log.text = s
-    }
+    private fun say(s: String) { log.text = s }
 
     private fun initSpeech() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
@@ -355,27 +487,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun settings() {
-        stopListening()
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 16, 48, 16) }
-        val edits = fields.map { (k, label, _) ->
-            box.addView(TextView(this).apply { text = label })
-            k to EditText(this).apply {
-                setSingleLine(); setText(cfg(k))
-                if (k == "groq" || k == "lar") inputType = 129
-                box.addView(this)
-            }
-        }
-        AlertDialog.Builder(this).setTitle("Cài đặt").setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Lưu") { _, _ ->
-                prefs.edit().apply { edits.forEach { putString(it.first, it.second.text.toString().trim()) } }.apply()
-                if (autoChat) scheduleListen(500)
-            }
-            .setNegativeButton("Hủy") { _, _ -> if (autoChat) scheduleListen(500) }
-            .setOnCancelListener { if (autoChat) scheduleListen(500) }
-            .show()
-    }
-
     private fun command(q: String): String? {
         val s = q.lowercase().trim().trimEnd('.', '!')
         if (s == "bật đèn pin" || s == "tắt đèn pin") {
@@ -406,9 +517,11 @@ class MainActivity : Activity() {
         val done = try { command(q) } catch (e: Exception) { "Không làm được: ${e.message}" }
         if (done != null) { say(done); thread { speak(done) }; return }
         busy = true
+        val mem = getMemoryText()
+        val sysPrompt = "Bạn là JARVIS, trợ lý giọng nói. Luôn trả lời bằng tiếng Việt, ngắn gọn, tự nhiên, không dùng markdown hay emoji. Bạn không tự điều khiển được điện thoại, đừng nói là đã làm." +
+            if (mem.isNotEmpty()) "\nBộ nhớ cố định về người dùng (luôn tuân theo): $mem" else ""
         val user = JSONObject().put("role", "user").put("content", q)
-        val msgs = JSONArray().put(JSONObject().put("role", "system").put("content",
-            "Bạn là JARVIS, trợ lý giọng nói. Luôn trả lời bằng tiếng Việt, ngắn gọn, tự nhiên, không dùng markdown hay emoji. Bạn không tự điều khiển được điện thoại, đừng nói là đã làm."))
+        val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", sysPrompt))
         history.forEach { msgs.put(it) }
         msgs.put(user)
         val model = cfg("model")
@@ -419,7 +532,8 @@ class MainActivity : Activity() {
                 val a = JSONObject(String(res)).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim()
                 runOnUiThread {
                     history.add(user); history.add(JSONObject().put("role", "assistant").put("content", a))
-                    while (history.size > 12) history.removeAt(0)
+                    while (history.size > 16) history.removeAt(0)
+                    saveHistory()
                     say(a)
                 }
                 speak(a)
