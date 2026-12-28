@@ -15,6 +15,7 @@
 
   <application
       android:label="JARVIS"
+      android:icon="@drawable/bg_reactor"
       android:allowBackup="false"
       android:theme="@android:style/Theme.Material.NoActionBar">
     <activity
