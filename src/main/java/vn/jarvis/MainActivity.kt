@@ -39,6 +39,9 @@ class MainActivity : Activity() {
     private val history = mutableListOf<JSONObject>()
     private var busy = false
     private var listening = false
+    private var autoChat = true // Tự động bật lại mic để đối thoại 1-1 liên tục
+    private var isActive = true
+
     private val prefs by lazy { getSharedPreferences("cfg", MODE_PRIVATE) }
     private val fields = listOf(
         Triple("groq", "Khóa API Groq", ""),
@@ -63,7 +66,7 @@ class MainActivity : Activity() {
             fitsSystemWindows = true
         }
 
-        // Hình Arc Reactor ở chính giữa: chạm để nghe ngầm (không hiện khung Google)
+        // Hình Arc Reactor ở giữa: chạm để ngắt lời khi đang nói, hoặc bật/tắt tự động nghe
         imgJarvis = ImageView(this).apply {
             val resId = resources.getIdentifier("bg_reactor", "drawable", packageName)
             if (resId != 0) setImageResource(resId)
@@ -71,10 +74,13 @@ class MainActivity : Activity() {
             setOnClickListener {
                 if (player?.isPlaying == true) {
                     stopVoice()
+                    if (autoChat) scheduleListen(400)
                 } else if (listening) {
+                    autoChat = false
                     stopListening()
-                    say("Đã dừng nghe.")
-                } else if (!busy) {
+                    say("Đã tạm dừng nghe. Chạm vào lõi để tiếp tục.")
+                } else {
+                    autoChat = true
                     startSilentListening()
                 }
             }
@@ -108,7 +114,7 @@ class MainActivity : Activity() {
         topBar.addView(btnSettings)
         root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        // Khung chữ & ô nhập văn bản dưới cùng
+        // Khung hiển thị chữ & ô nhập văn bản dưới cùng
         val bottomBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(36, 16, 36, 28)
@@ -116,7 +122,7 @@ class MainActivity : Activity() {
         log = TextView(this).apply {
             textSize = 14f
             setTextColor(Color.parseColor("#99E0FFFF"))
-            text = "Chạm vào lõi năng lượng để nói..."
+            text = "Đang khởi động chế độ đối thoại 1-1..."
         }
         val scroll = ScrollView(this).apply {
             addView(log)
@@ -163,16 +169,23 @@ class MainActivity : Activity() {
         setContentView(root)
 
         initSpeech()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 100)
+        } else {
+            scheduleListen(600)
+        }
     }
 
     private fun initSpeech() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            say("Máy không hỗ trợ nhận diện giọng nói nền.")
+            return
+        }
         speech = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     listening = true
                     setSpinning(true)
-                    say("Đang nghe...")
                 }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
@@ -185,18 +198,32 @@ class MainActivity : Activity() {
                 override fun onError(error: Int) {
                     listening = false
                     setSpinning(false)
+                    if (isActive && autoChat && !busy && player?.isPlaying != true) {
+                        scheduleListen(800)
+                    }
                 }
                 override fun onResults(results: Bundle?) {
                     listening = false
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
                     if (!text.isNullOrEmpty() && !busy) {
                         ask(text)
-                    } else {
+                    } else if (isActive && autoChat && !busy) {
                         setSpinning(false)
+                        scheduleListen(600)
                     }
                 }
             })
         }
+    }
+
+    private fun scheduleListen(delayMs: Long) {
+        if (!isActive || !autoChat || busy || player?.isPlaying == true) return
+        mainHandler.removeCallbacksAndMessages(null)
+        mainHandler.postDelayed({
+            if (isActive && autoChat && !busy && player?.isPlaying != true && !listening) {
+                startSilentListening()
+            }
+        }, delayMs)
     }
 
     private fun startSilentListening() {
@@ -204,7 +231,7 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 100)
             return
         }
-        stopVoice()
+        if (busy || player?.isPlaying == true || listening) return
         try {
             val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -213,7 +240,7 @@ class MainActivity : Activity() {
             }
             speech?.startListening(i)
         } catch (_: Exception) {
-            say("Không mở được micro.")
+            if (autoChat) scheduleListen(1000)
         }
     }
 
@@ -225,7 +252,8 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(req: Int, perms: Array<out String>, res: IntArray) {
         if (req == 100 && res.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            startSilentListening()
+            say("Đã cấp quyền micro. Đang lắng nghe...")
+            scheduleListen(400)
         } else {
             say("Chưa cấp quyền micro.")
         }
@@ -266,7 +294,11 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Cài đặt").setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Lưu") { _, _ ->
                 prefs.edit().apply { edits.forEach { putString(it.first, it.second.text.toString().trim()) } }.apply()
-            }.setNegativeButton("Hủy", null).show()
+                if (autoChat) scheduleListen(500)
+            }
+            .setNegativeButton("Hủy") { _, _ -> if (autoChat) scheduleListen(500) }
+            .setOnCancelListener { if (autoChat) scheduleListen(500) }
+            .show()
     }
 
     private fun command(q: String): String? {
@@ -322,6 +354,7 @@ class MainActivity : Activity() {
                     setSpinning(false)
                     busy = false
                     say("Lỗi Groq: ${e.message}")
+                    if (autoChat) scheduleListen(1000)
                 }
             }
         }
@@ -343,6 +376,7 @@ class MainActivity : Activity() {
                         setOnCompletionListener {
                             setSpinning(false)
                             busy = false
+                            if (autoChat) scheduleListen(500)
                         }
                         start()
                     }
@@ -350,6 +384,7 @@ class MainActivity : Activity() {
                     setSpinning(false)
                     busy = false
                     say("Không phát được âm thanh.")
+                    if (autoChat) scheduleListen(800)
                 }
             }
         } catch (e: Exception) {
@@ -357,6 +392,7 @@ class MainActivity : Activity() {
                 setSpinning(false)
                 busy = false
                 say("Lỗi giọng nói: ${e.message}")
+                if (autoChat) scheduleListen(1000)
             }
         }
     }
@@ -378,7 +414,21 @@ class MainActivity : Activity() {
         busy = false
     }
 
+    override fun onResume() {
+        super.onResume()
+        isActive = true
+        if (autoChat) scheduleListen(600)
+    }
+
+    override fun onPause() {
+        isActive = false
+        mainHandler.removeCallbacksAndMessages(null)
+        stopListening()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        isActive = false
         mainHandler.removeCallbacksAndMessages(null)
         stopVoice()
         speech?.destroy()
