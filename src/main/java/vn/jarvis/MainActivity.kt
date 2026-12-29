@@ -12,7 +12,6 @@ import android.content.pm.PackageManager
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.*
-import android.media.MediaPlayer
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
@@ -21,6 +20,8 @@ import android.provider.AlarmClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
 import android.view.View
 import android.view.Window
@@ -28,11 +29,11 @@ import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import android.widget.*
 import org.json.*
-import java.io.File
 import java.net.*
+import java.util.*
 import kotlin.concurrent.thread
 
-class MainActivity : Activity() {
+class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var log: TextView
     private lateinit var input: EditText
     private lateinit var imgReactor: ImageView
@@ -42,7 +43,9 @@ class MainActivity : Activity() {
     private lateinit var tvPowerState: TextView
     private lateinit var btnSend: TextView
     private var spinAnim: ObjectAnimator? = null
-    private var player: MediaPlayer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var speaking = false
     private var speech: SpeechRecognizer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val history = mutableListOf<JSONObject>()
@@ -52,6 +55,12 @@ class MainActivity : Activity() {
     private var isActive = true
 
     private val prefs by lazy { getSharedPreferences("cfg", MODE_PRIVATE) }
+
+    private val defaultMemory = """
+        Tên người dùng là Hoàng (Nguyễn Bá Hoàng), sinh viên năm nhất ngành Kỹ thuật điều khiển và tự động hóa tại Trường Đại học Kỹ thuật Công nghiệp Thái Nguyên (TNUT).
+        Xưng hô với người dùng là "Ngài" hoặc "anh Hoàng", tự xưng là "tôi" hoặc "JARVIS".
+        Phong cách trả lời: ngắn gọn, thông minh, lịch lãm kiểu trợ lý AI của Tony Stark, đi thẳng vào vấn đề, không dùng markdown hay emoji.
+    """.trimIndent()
 
     // 7 màu tiêu chuẩn (Đỏ, Cam, Vàng, Lục, Lam, Chàm, Tím)
     private val themeColors = listOf(
@@ -64,12 +73,10 @@ class MainActivity : Activity() {
         "Tím" to "#AF52DE"
     )
 
+    // Đã bỏ hoàn toàn API giọng nói LaRouter
     private val apiFields = listOf(
         Triple("groq", "Khóa API Groq", ""),
-        Triple("model", "Mô hình Groq", "openai/gpt-oss-120b"),
-        Triple("lar", "Khóa API LaRouter", ""),
-        Triple("voice", "Mã giọng nói (voice ID)", ""),
-        Triple("tts", "Mô hình giọng: larouter-tts hoặc larouter-tts-hd", "larouter-tts")
+        Triple("model", "Mô hình Groq", "openai/gpt-oss-120b")
     )
 
     private fun cfg(k: String) = prefs.getString(k, null)?.takeIf { it.isNotBlank() }
@@ -80,16 +87,10 @@ class MainActivity : Activity() {
         return try { Color.parseColor(hex) } catch (_: Exception) { Color.parseColor("#00E5FF") }
     }
 
-    private val defaultMemory = """
-    Tên người dùng là Hoàng (Nguyễn Bá Hoàng).
-    Xưng hô với người dùng là "Ngài" hoặc "anh Hoàng", tự xưng là "tôi" hoặc "JARVIS".
-    Bạn là Jarvis, trợ lý AI có giọng nói trầm ấm, điềm tĩnh, chuẩn quý tộc Anh của Paul Bettany trong Iron Man, thân thiện, thông minh.
-""".trimIndent()
-
-private fun getMemoryText(): String {
-    val saved = prefs.getString("permanent_memory", null)?.trim()
-    return if (!saved.isNullOrEmpty()) saved else defaultMemory
-}
+    private fun getMemoryText(): String {
+        val saved = prefs.getString("permanent_memory", null)?.trim()
+        return if (!saved.isNullOrEmpty()) saved else defaultMemory
+    }
 
     // Cập nhật % pin thực tế vào ô vuông POWER
     private val batteryReceiver = object : BroadcastReceiver() {
@@ -119,7 +120,7 @@ private fun getMemoryText(): String {
             if (resId != 0) setImageResource(resId)
             scaleType = ImageView.ScaleType.FIT_CENTER
             setOnClickListener {
-                if (player?.isPlaying == true) {
+                if (speaking) {
                     stopVoice()
                     if (autoChat) scheduleListen(400)
                 } else if (listening) {
@@ -254,6 +255,10 @@ private fun getMemoryText(): String {
         applyThemeColor()
         loadHistory()
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+
+        // Khởi tạo Android TextToSpeech
+        tts = TextToSpeech(this, this)
+
         initSpeech()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 100)
@@ -262,7 +267,38 @@ private fun getMemoryText(): String {
         }
     }
 
-    // Áp dụng màu sắc giao diện theo lựa chọn trong Cài đặt
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            val res = tts?.setLanguage(Locale("vi", "VN"))
+            ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+            tts?.setSpeechRate(1.05f) // Tốc độ nói hơi nhanh nhẹ cho tự nhiên
+            tts?.setPitch(0.95f)      // Giọng trầm hơn một chút kiểu JARVIS
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    speaking = true
+                }
+                override fun onDone(utteranceId: String?) {
+                    runOnUiThread {
+                        speaking = false
+                        busy = false
+                        if (autoChat) scheduleListen(500)
+                    }
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    runOnUiThread {
+                        speaking = false
+                        busy = false
+                        if (autoChat) scheduleListen(800)
+                    }
+                }
+            })
+            if (!ttsReady) say("Máy chưa tải gói giọng đọc tiếng Việt trong Cài đặt Google TTS.")
+        } else {
+            say("Không khởi tạo được giọng đọc Android.")
+        }
+    }
+
     private fun applyThemeColor() {
         val d = resources.displayMetrics.density
         val accent = getAccentColor()
@@ -275,7 +311,6 @@ private fun getMemoryText(): String {
         tvPowerState.setTextColor(accent)
         log.setTextColor(accent)
         btnSend.setTextColor(accent)
-        // Phủ sắc thái màu nhẹ lên logo Arc Reactor (giữ nguyên độ sáng nếu là màu Lam mặc định)
         if (prefs.getString("theme_color", "#00E5FF") == "#00E5FF") {
             imgReactor.clearColorFilter()
         } else {
@@ -283,7 +318,6 @@ private fun getMemoryText(): String {
         }
     }
 
-    // Lưu & khôi phục lịch sử hội thoại cố định trên máy
     private fun saveHistory() {
         val arr = JSONArray()
         history.forEach { arr.put(it) }
@@ -299,10 +333,10 @@ private fun getMemoryText(): String {
         } catch (_: Exception) {}
     }
 
-    // CÀI ĐẶT RÚT GỌN: 3 mục (API | Bộ nhớ cố định | Màu sắc 7 màu)
+    // CÀI ĐẶT RÚT GỌN: 3 mục (API Groq | Bộ nhớ cố định | Màu sắc 7 màu)
     private fun settings() {
         stopListening()
-        val items = arrayOf("1. API & Giọng nói", "2. Bộ nhớ lưu trữ cố định", "3. Màu sắc giao diện (7 màu)")
+        val items = arrayOf("1. API (Groq)", "2. Bộ nhớ lưu trữ cố định", "3. Màu sắc giao diện (7 màu)")
         AlertDialog.Builder(this)
             .setTitle("Cài đặt JARVIS")
             .setItems(items) { _, which ->
@@ -323,16 +357,16 @@ private fun getMemoryText(): String {
             box.addView(TextView(this).apply { text = label; setPadding(0, 12, 0, 4) })
             k to EditText(this).apply {
                 setSingleLine(); setText(cfg(k))
-                if (k == "groq" || k == "lar") inputType = 129
+                if (k == "groq") inputType = 129
                 box.addView(this)
             }
         }
         AlertDialog.Builder(this)
-            .setTitle("API & Giọng nói")
+            .setTitle("API (Groq)")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Lưu") { _, _ ->
                 prefs.edit().apply { edits.forEach { putString(it.first, it.second.text.toString().trim()) } }.apply()
-                say("Đã lưu cấu hình API.")
+                say("Đã lưu cấu hình API Groq.")
                 if (autoChat) scheduleListen(500)
             }
             .setNegativeButton("Hủy") { _, _ -> if (autoChat) scheduleListen(500) }
@@ -342,12 +376,11 @@ private fun getMemoryText(): String {
     private fun showMemoryDialog() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 24, 48, 16) }
         box.addView(TextView(this).apply {
-            text = "Thông tin JARVIS luôn ghi nhớ cố định (tên bạn, thói quen, cách xưng hô...):"
+            text = "Thông tin JARVIS luôn ghi nhớ cố định (để trống và Lưu sẽ quay về mặc định trong code):"
             setPadding(0, 0, 0, 12)
         })
         val edit = EditText(this).apply {
             setText(getMemoryText())
-            hint = "Ví dụ: Gọi tôi là Hoàng, trả lời ngắn gọn, tôi là sinh viên Tự động hóa."
             minLines = 5
             gravity = Gravity.TOP or Gravity.START
         }
@@ -436,7 +469,7 @@ private fun getMemoryText(): String {
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onError(error: Int) {
                     listening = false
-                    if (isActive && autoChat && !busy && player?.isPlaying != true) {
+                    if (isActive && autoChat && !busy && !speaking) {
                         scheduleListen(800)
                     }
                 }
@@ -454,13 +487,13 @@ private fun getMemoryText(): String {
     }
 
     private fun scheduleListen(delayMs: Long) {
-        if (!isActive || !autoChat || busy || player?.isPlaying == true) return
+        if (!isActive || !autoChat || busy || speaking) return
         mainHandler.removeCallbacks(listenRunnable)
         mainHandler.postDelayed(listenRunnable, delayMs)
     }
 
     private val listenRunnable = Runnable {
-        if (isActive && autoChat && !busy && player?.isPlaying != true && !listening) {
+        if (isActive && autoChat && !busy && !speaking && !listening) {
             startSilentListening()
         }
     }
@@ -470,7 +503,7 @@ private fun getMemoryText(): String {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 100)
             return
         }
-        if (busy || player?.isPlaying == true || listening) return
+        if (busy || speaking || listening) return
         try {
             val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -524,7 +557,11 @@ private fun getMemoryText(): String {
         stopListening()
         say("Đang xử lý: \"$q\"")
         val done = try { command(q) } catch (e: Exception) { "Không làm được: ${e.message}" }
-        if (done != null) { say(done); thread { speak(done) }; return }
+        if (done != null) {
+            say(done)
+            speak(done)
+            return
+        }
         busy = true
         val mem = getMemoryText()
         val sysPrompt = "Bạn là JARVIS, trợ lý giọng nói. Luôn trả lời bằng tiếng Việt, ngắn gọn, tự nhiên, không dùng markdown hay emoji. Bạn không tự điều khiển được điện thoại, đừng nói là đã làm." +
@@ -544,8 +581,8 @@ private fun getMemoryText(): String {
                     while (history.size > 16) history.removeAt(0)
                     saveHistory()
                     say(a)
+                    speak(a)
                 }
-                speak(a)
             } catch (e: Exception) {
                 runOnUiThread {
                     busy = false
@@ -557,37 +594,13 @@ private fun getMemoryText(): String {
     }
 
     private fun speak(text: String) {
-        try {
-            if (cfg("lar").isEmpty() || cfg("voice").isEmpty()) throw Exception("chưa nhập khóa hoặc mã giọng trong Cài đặt")
-            val body = JSONObject().put("model", cfg("tts")).put("voice", cfg("voice")).put("input", text).put("response_format", "mp3")
-            val file = File(cacheDir, "say.mp3")
-            file.writeBytes(post("https://i-larouter.lapage.vn/v1/audio/speech", cfg("lar"), body))
-            runOnUiThread {
-                stopVoice()
-                try {
-                    say(text)
-                    player = MediaPlayer().apply {
-                        setDataSource(file.path)
-                        prepare()
-                        setOnCompletionListener {
-                            busy = false
-                            if (autoChat) scheduleListen(500)
-                        }
-                        start()
-                    }
-                } catch (_: Exception) {
-                    busy = false
-                    say("Không phát được âm thanh.")
-                    if (autoChat) scheduleListen(800)
-                }
-            }
-        } catch (e: Exception) {
-            runOnUiThread {
-                busy = false
-                say("Lỗi giọng nói: ${e.message}")
-                if (autoChat) scheduleListen(1000)
-            }
+        if (!ttsReady || tts == null) {
+            busy = false
+            if (autoChat) scheduleListen(800)
+            return
         }
+        speaking = true
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_utt_${System.currentTimeMillis()}")
     }
 
     private fun post(url: String, key: String, body: JSONObject): ByteArray {
@@ -601,8 +614,8 @@ private fun getMemoryText(): String {
     }
 
     private fun stopVoice() {
-        player?.release()
-        player = null
+        try { tts?.stop() } catch (_: Exception) {}
+        speaking = false
         busy = false
     }
 
@@ -627,6 +640,7 @@ private fun getMemoryText(): String {
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
         spinAnim?.cancel()
         stopVoice()
+        tts?.shutdown()
         speech?.destroy()
         super.onDestroy()
     }
