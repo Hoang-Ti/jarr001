@@ -1146,6 +1146,19 @@ private fun showNewsDialog() {
 
     private fun command(q: String): String? {
         val s = q.lowercase().trim().trimEnd('.', '!', '?')
+        // Hỏi giờ / ngày / thứ trực tiếp từ đồng hồ máy (không gửi sang Groq)
+        if (s.contains("mấy giờ") || s.contains("bây giờ là") || s.contains("giờ hiện tại")) {
+            val fmt = java.text.SimpleDateFormat("HH 'giờ' mm 'phút'", java.util.Locale("vi", "VN")).apply {
+                timeZone = java.util.TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+            }
+            return "Bây giờ là ${fmt.format(java.util.Date())}, thưa Ngài."
+        }
+        if (s.contains("hôm nay ngày") || s.contains("ngày mấy") || s.contains("thứ mấy") || s.contains("ngày bao nhiêu")) {
+            val fmt = java.text.SimpleDateFormat("EEEE, 'ngày' dd 'tháng' MM 'năm' yyyy", java.util.Locale("vi", "VN")).apply {
+                timeZone = java.util.TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+            }
+            return "Hôm nay là ${fmt.format(java.util.Date())}, thưa Ngài."
+        }
         // Lệnh bản tin JARVIS (chạy trước needsVision)
         val sNews = s.replace("tin tức", "tin")
         if (sNews == "dừng đọc" || sNews == "dừng đọc tin" || sNews == "tắt bản tin" || sNews == "dừng tin") {
@@ -1313,7 +1326,11 @@ private fun showNewsDialog() {
 
     private fun sendToGroq(q: String, frameB64: String?) {
         val mem = getMemoryText()
+        val nowStr = java.text.SimpleDateFormat("HH:mm, EEEE dd/MM/yyyy", java.util.Locale("vi", "VN")).apply {
+            timeZone = java.util.TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        }.format(java.util.Date())
         val sysPrompt = "Bạn là JARVIS, trợ lý giọng nói có thể nhìn qua camera. Luôn trả lời bằng tiếng Việt, ngắn gọn, tự nhiên, không dùng markdown hay emoji." +
+            "\nThời gian hiện tại ở Thái Nguyên, Việt Nam: $nowStr." +
             if (mem.isNotEmpty()) "\nBộ nhớ cố định về người dùng (luôn tuân theo): $mem" else ""
 
         val useVision = !frameB64.isNullOrEmpty()
