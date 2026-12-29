@@ -117,7 +117,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val hex = prefs.getString("theme_color", "#00E5FF") ?: "#00E5FF"
         return try { Color.parseColor(hex) } catch (_: Exception) { Color.parseColor("#00E5FF") }
     }
-
+    private fun getUiVersion(): String = prefs.getString("ui_version", "v1") ?: "v1"
     private fun getMemoryText(): String {
         val saved = prefs.getString("permanent_memory", null)?.trim()
         return if (!saved.isNullOrEmpty()) saved else defaultMemory
@@ -144,11 +144,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val d = resources.displayMetrics.density
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
-        // 1. LOGO ARC REACTOR XOAY TRÒN LIÊN TỤC
-        imgReactor = ImageView(this).apply {
-            val resId = resources.getIdentifier("bg_reactor", "drawable", packageName)
-            if (resId != 0) setImageResource(resId)
-            scaleType = ImageView.ScaleType.FIT_CENTER
+       // 1. LOGO ARC REACTOR (v1 xoay nguyên khối / v2 viền xoay, tam giác đứng yên)
+        reactorContainer = FrameLayout(this).apply {
             setOnClickListener {
                 if (speaking) {
                     stopVoice()
@@ -163,10 +160,19 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 }
             }
         }
-        val reactorSize = (260 * d).toInt()
-        root.addView(imgReactor, FrameLayout.LayoutParams(reactorSize, reactorSize, Gravity.CENTER))
-        startSpinning()
+        imgReactorRing = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        imgReactorCore = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+        }
+        reactorContainer.addView(imgReactorRing, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        reactorContainer.addView(imgReactorCore, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
 
+        val reactorSize = (260 * d).toInt()
+        root.addView(reactorContainer, FrameLayout.LayoutParams(reactorSize, reactorSize, Gravity.CENTER))
+        startSpinning()
         // 2. Ô VUÔNG POWER HIỂN THỊ PIN
         powerBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -589,6 +595,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun applyThemeColor() {
         val d = resources.displayMetrics.density
         val accent = getAccentColor()
+        val isDefaultBlue = (prefs.getString("theme_color", "#00E5FF") ?: "#00E5FF").equals("#00E5FF", true)
+
         powerBox.background = GradientDrawable().apply {
             cornerRadius = 6 * d
             setColor(Color.parseColor("#CC051318"))
@@ -598,10 +606,29 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         tvPowerState.setTextColor(accent)
         log.setTextColor(accent)
         btnSend.setTextColor(accent)
-        if (prefs.getString("theme_color", "#00E5FF") == "#00E5FF") {
-            imgReactor.clearColorFilter()
+
+        if (getUiVersion() == "v2" && ensureV2Bitmaps()) {
+            imgReactorRing.setImageBitmap(v2RingBmp)
+            imgReactorCore.setImageBitmap(v2CoreBmp)
+            imgReactorCore.rotation = 0f
+            imgReactorCore.visibility = View.VISIBLE
+            if (isDefaultBlue) {
+                imgReactorRing.clearColorFilter()
+                imgReactorCore.clearColorFilter()
+            } else {
+                val filter = makeTintFilter(accent)
+                imgReactorRing.colorFilter = filter
+                imgReactorCore.colorFilter = filter
+            }
         } else {
-            imgReactor.setColorFilter(accent, PorterDuff.Mode.MULTIPLY)
+            val resId = resources.getIdentifier("bg_reactor", "drawable", packageName)
+            if (resId != 0) imgReactorRing.setImageResource(resId)
+            imgReactorCore.visibility = View.GONE
+            if (isDefaultBlue) {
+                imgReactorRing.clearColorFilter()
+            } else {
+                imgReactorRing.setColorFilter(accent, PorterDuff.Mode.MULTIPLY)
+            }
         }
         updateCamBadge()
     }
@@ -621,16 +648,23 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         } catch (_: Exception) {}
     }
 
-    private fun settings() {
+  private fun settings() {
         stopListening()
-        val items = arrayOf("1. API (Groq)", "2. Bộ nhớ lưu trữ cố định", "3. Màu sắc giao diện (7 màu)")
+        val verText = if (getUiVersion() == "v2") "v2 (Bản mới)" else "v1 (Bản cũ)"
+        val items = arrayOf(
+            "1. API (Groq)",
+            "2. Bộ nhớ lưu trữ cố định",
+            "3. Giao diện lõi: $verText",
+            "4. Màu sắc giao diện (7 màu)"
+        )
         AlertDialog.Builder(this)
             .setTitle("Cài đặt JARVIS")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> showApiDialog()
                     1 -> showMemoryDialog()
-                    2 -> showColorDialog()
+                    2 -> showUiVersionDialog()
+                    3 -> showColorDialog()
                 }
             }
             .setNegativeButton("Đóng") { _, _ -> if (autoChat) scheduleListen(500) }
@@ -638,6 +672,26 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             .show()
     }
 
+    private fun showUiVersionDialog() {
+        val options = arrayOf("v1 (Bản cũ)", "v2 (Bản mới)")
+        val checkedIdx = if (getUiVersion() == "v2") 1 else 0
+        AlertDialog.Builder(this)
+            .setTitle("Chọn giao diện lõi")
+            .setSingleChoiceItems(options, checkedIdx) { dialog, which ->
+                val chosen = if (which == 1) "v2" else "v1"
+                prefs.edit().putString("ui_version", chosen).apply()
+                applyThemeColor()
+                if (chosen == "v2" && v2RingBmp == null) {
+                    say("Chưa thấy ảnh v2.jpg trong drawable, đang giữ bản v1.")
+                } else {
+                    say("Đã chuyển sang giao diện ${options[which]}.")
+                }
+                dialog.dismiss()
+                if (autoChat) scheduleListen(500)
+            }
+            .setNegativeButton("Hủy") { _, _ -> if (autoChat) scheduleListen(500) }
+            .show()
+    }
     private fun showApiDialog() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 24, 48, 16) }
         val edits = apiFields.map { (k, label, _) ->
@@ -724,15 +778,96 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (hasFocus) hideSystemBars()
     }
 
-    private fun startSpinning() {
+  private fun startSpinning() {
         if (spinAnim == null) {
-            spinAnim = ObjectAnimator.ofFloat(imgReactor, View.ROTATION, 0f, 360f).apply {
+            spinAnim = ObjectAnimator.ofFloat(imgReactorRing, View.ROTATION, 0f, 360f).apply {
                 duration = 9000
                 repeatCount = ValueAnimator.INFINITE
                 interpolator = LinearInterpolator()
             }
         }
         if (spinAnim?.isRunning != true) spinAnim?.start()
+    }
+
+    private fun ensureV2Bitmaps(): Boolean {
+        if (v2RingBmp != null && v2CoreBmp != null) return true
+        val resId = resources.getIdentifier("v2", "drawable", packageName)
+        if (resId == 0) return false
+        val raw = BitmapFactory.decodeResource(resources, resId) ?: return false
+        return try {
+            val (ring, core) = buildV2Layers(raw)
+            v2RingBmp = ring
+            v2CoreBmp = core
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            raw.recycle()
+        }
+    }
+
+    private fun buildV2Layers(src: Bitmap): Pair<Bitmap, Bitmap> {
+        val base = minOf(src.width, src.height).toFloat()
+        val cx = src.width * V2_CX
+        val cy = src.height * V2_CY
+        val outerR = base * V2_RING_OUTER_R
+        val coreR = base * V2_CORE_R
+        val outSize = 720
+        val center = outSize / 2f
+        val srcRect = Rect(
+            (cx - outerR).toInt(),
+            (cy - outerR).toInt(),
+            (cx + outerR).toInt(),
+            (cy + outerR).toInt()
+        )
+        val dstRect = RectF(0f, 0f, outSize.toFloat(), outSize.toFloat())
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        val coreRatio = (coreR / outerR).coerceIn(0.1f, 0.99f)
+        val coreBmp = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
+        Canvas(coreBmp).apply {
+            paint.xfermode = null
+            paint.color = Color.WHITE
+            drawCircle(center, center, center * coreRatio, paint)
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            drawBitmap(src, srcRect, dstRect, paint)
+            paint.xfermode = null
+        }
+
+        val holeRatio = ((coreR - base * 0.004f) / outerR).coerceIn(0.05f, coreRatio)
+        val ringBmp = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
+        Canvas(ringBmp).apply {
+            paint.xfermode = null
+            paint.color = Color.WHITE
+            drawCircle(center, center, center, paint)
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            drawBitmap(src, srcRect, dstRect, paint)
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+            paint.color = Color.WHITE
+            drawCircle(center, center, center * holeRatio, paint)
+            paint.xfermode = null
+        }
+        return ringBmp to coreBmp
+    }
+
+    private fun makeTintFilter(color: Int): ColorMatrixColorFilter {
+        val r = Color.red(color) / 255f
+        val g = Color.green(color) / 255f
+        val b = Color.blue(color) / 255f
+        val cm = ColorMatrix().apply {
+            setSaturation(0f)
+            postConcat(
+                ColorMatrix(
+                    floatArrayOf(
+                        r, 0f, 0f, 0f, 0f,
+                        0f, g, 0f, 0f, 0f,
+                        0f, 0f, b, 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
+        return ColorMatrixColorFilter(cm)
     }
 
     private fun say(s: String) { log.text = s }
@@ -1031,6 +1166,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         stopVoice()
         tts?.shutdown()
         speech?.destroy()
+        imgReactorRing.setImageDrawable(null)
+        imgReactorCore.setImageDrawable(null)
+        v2RingBmp?.recycle(); v2RingBmp = null
+        v2CoreBmp?.recycle(); v2CoreBmp = null
         super.onDestroy()
     }
 }
