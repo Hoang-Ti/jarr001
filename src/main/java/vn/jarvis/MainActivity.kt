@@ -47,7 +47,17 @@ import kotlin.concurrent.thread
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private lateinit var log: TextView
     private lateinit var input: EditText
-    private lateinit var imgReactor: ImageView
+    private lateinit var reactorContainer: FrameLayout
+    private lateinit var imgReactorRing: ImageView
+    private lateinit var imgReactorCore: ImageView
+    private var v2RingBmp: Bitmap? = null
+    private var v2CoreBmp: Bitmap? = null
+
+    // Tỷ lệ cắt cho v2.jpg (tính theo cạnh ngắn của ảnh)
+    private val V2_CX = 0.50f
+    private val V2_CY = 0.502f
+    private val V2_CORE_R = 0.312f
+    private val V2_RING_OUTER_R = 0.382f
     private lateinit var powerBox: LinearLayout
     private lateinit var tvPowerTitle: TextView
     private lateinit var tvPowerPct: TextView
