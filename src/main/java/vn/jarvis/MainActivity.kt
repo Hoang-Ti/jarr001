@@ -50,9 +50,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private lateinit var reactorContainer: FrameLayout
     private lateinit var imgReactorRing: ImageView
     private lateinit var imgReactorCore: ImageView
+    private var v1RingBmp: Bitmap? = null
+    private var v1CoreBmp: Bitmap? = null
     private var v2RingBmp: Bitmap? = null
     private var v2CoreBmp: Bitmap? = null
 
+    // Tỷ lệ cắt cho bg_reactor.png (v1) - tính theo cạnh ngắn của ảnh
+    private val V1_CX = 0.50f
+    private val V1_CY = 0.50f
+    private val V1_CORE_R = 0.282f
+    private val V1_RING_OUTER_R = 0.49f
     // Tỷ lệ cắt cho v2.jpg (tính theo cạnh ngắn của ảnh)
     private val V2_CX = 0.50f
     private val V2_CY = 0.502f
@@ -607,9 +614,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         log.setTextColor(accent)
         btnSend.setTextColor(accent)
 
-        if (getUiVersion() == "v2" && ensureV2Bitmaps()) {
-            imgReactorRing.setImageBitmap(v2RingBmp)
-            imgReactorCore.setImageBitmap(v2CoreBmp)
+        val wantV2 = getUiVersion() == "v2"
+        val loaded = if (wantV2) ensureReactorBitmaps(true) else ensureReactorBitmaps(false)
+        val ringBmp = if (wantV2 && loaded) v2RingBmp else v1RingBmp
+        val coreBmp = if (wantV2 && loaded) v2CoreBmp else v1CoreBmp
+
+        if (ringBmp != null && coreBmp != null) {
+            imgReactorRing.setImageBitmap(ringBmp)
+            imgReactorCore.setImageBitmap(coreBmp)
             imgReactorCore.rotation = 0f
             imgReactorCore.visibility = View.VISIBLE
             if (isDefaultBlue) {
@@ -627,7 +639,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             if (isDefaultBlue) {
                 imgReactorRing.clearColorFilter()
             } else {
-                imgReactorRing.setColorFilter(accent, PorterDuff.Mode.MULTIPLY)
+                imgReactorRing.colorFilter = makeTintFilter(accent)
             }
         }
         updateCamBadge()
@@ -789,15 +801,27 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (spinAnim?.isRunning != true) spinAnim?.start()
     }
 
-    private fun ensureV2Bitmaps(): Boolean {
-        if (v2RingBmp != null && v2CoreBmp != null) return true
-        val resId = resources.getIdentifier("v2", "drawable", packageName)
+    private fun ensureReactorBitmaps(isV2: Boolean): Boolean {
+        if (isV2 && v2RingBmp != null && v2CoreBmp != null) return true
+        if (!isV2 && v1RingBmp != null && v1CoreBmp != null) return true
+        val resName = if (isV2) "v2" else "bg_reactor"
+        val resId = resources.getIdentifier(resName, "drawable", packageName)
         if (resId == 0) return false
-        val raw = BitmapFactory.decodeResource(resources, resId) ?: return false
+        val opts = BitmapFactory.Options().apply { inScaled = false }
+        val raw = BitmapFactory.decodeResource(resources, resId, opts) ?: return false
         return try {
-            val (ring, core) = buildV2Layers(raw)
-            v2RingBmp = ring
-            v2CoreBmp = core
+            val (ring, core) = if (isV2) {
+                buildLayers(raw, V2_CX, V2_CY, V2_CORE_R, V2_RING_OUTER_R)
+            } else {
+                buildLayers(raw, V1_CX, V1_CY, V1_CORE_R, V1_RING_OUTER_R)
+            }
+            if (isV2) {
+                v2RingBmp = ring
+                v2CoreBmp = core
+            } else {
+                v1RingBmp = ring
+                v1CoreBmp = core
+            }
             true
         } catch (_: Exception) {
             false
@@ -806,19 +830,25 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun buildV2Layers(src: Bitmap): Pair<Bitmap, Bitmap> {
+    private fun buildLayers(
+        src: Bitmap,
+        cxRatio: Float,
+        cyRatio: Float,
+        coreRatioOfBase: Float,
+        outerRatioOfBase: Float
+    ): Pair<Bitmap, Bitmap> {
         val base = minOf(src.width, src.height).toFloat()
-        val cx = src.width * V2_CX
-        val cy = src.height * V2_CY
-        val outerR = base * V2_RING_OUTER_R
-        val coreR = base * V2_CORE_R
+        val cx = src.width * cxRatio
+        val cy = src.height * cyRatio
+        val outerR = base * outerRatioOfBase
+        val coreR = base * coreRatioOfBase
         val outSize = 720
         val center = outSize / 2f
         val srcRect = Rect(
-            (cx - outerR).toInt(),
-            (cy - outerR).toInt(),
-            (cx + outerR).toInt(),
-            (cy + outerR).toInt()
+            (cx - outerR).toInt().coerceIn(0, src.width - 1),
+            (cy - outerR).toInt().coerceIn(0, src.height - 1),
+            (cx + outerR).toInt().coerceIn(1, src.width),
+            (cy + outerR).toInt().coerceIn(1, src.height)
         )
         val dstRect = RectF(0f, 0f, outSize.toFloat(), outSize.toFloat())
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -849,7 +879,6 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
         return ringBmp to coreBmp
     }
-
     private fun makeTintFilter(color: Int): ColorMatrixColorFilter {
         val r = Color.red(color) / 255f
         val g = Color.green(color) / 255f
@@ -1168,8 +1197,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         speech?.destroy()
         imgReactorRing.setImageDrawable(null)
         imgReactorCore.setImageDrawable(null)
-        v2RingBmp?.recycle(); v2RingBmp = null
-        v2CoreBmp?.recycle(); v2CoreBmp = null
+       v1RingBmp?.recycle(); v1RingBmp = null
+        v1CoreBmp?.recycle(); v1CoreBmp = null
         super.onDestroy()
     }
 }
