@@ -22,18 +22,29 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Base64
+import android.util.Size
 import android.view.Gravity
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import android.widget.*
+import androidx.activity.ComponentActivity
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.content.ContextCompat
 import org.json.*
+import java.io.ByteArrayOutputStream
 import java.net.*
 import java.util.*
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
-class MainActivity : Activity(), TextToSpeech.OnInitListener {
+class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private lateinit var log: TextView
     private lateinit var input: EditText
     private lateinit var imgReactor: ImageView
@@ -42,6 +53,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var tvPowerPct: TextView
     private lateinit var tvPowerState: TextView
     private lateinit var btnSend: TextView
+    private lateinit var btnCam: TextView
     private var spinAnim: ObjectAnimator? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -54,6 +66,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var autoChat = true
     private var isActive = true
 
+    // Quản lý CameraX theo yêu cầu (on-demand)
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var activeCamera: Camera? = null
+    private var cameraEnabled = true
+    private var cameraLens = CameraSelector.LENS_FACING_BACK
+    private val cameraExecutor = Executors.newSingleThreadExecutor()
+    private val captureLock = Any()
+    private var pendingCapture: ((String?) -> Unit)? = null
+    private val captureTimeoutRunnable = Runnable { finishCapture(null) }
+
     private val prefs by lazy { getSharedPreferences("cfg", MODE_PRIVATE) }
 
     private val defaultMemory = """
@@ -62,7 +84,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         Phong cách trả lời: ngắn gọn, thông minh, lịch lãm kiểu trợ lý AI của Tony Stark, đi thẳng vào vấn đề, không dùng markdown hay emoji.
     """.trimIndent()
 
-    // 7 màu tiêu chuẩn (Đỏ, Cam, Vàng, Lục, Lam, Chàm, Tím)
     private val themeColors = listOf(
         "Đỏ" to "#FF3B30",
         "Cam" to "#FF9500",
@@ -73,10 +94,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         "Tím" to "#AF52DE"
     )
 
-    // Đã bỏ hoàn toàn API giọng nói LaRouter
     private val apiFields = listOf(
         Triple("groq", "Khóa API Groq", ""),
-        Triple("model", "Mô hình Groq", "openai/gpt-oss-120b")
+        Triple("model", "Mô hình Groq (văn bản)", "openai/gpt-oss-120b"),
+        Triple("vision_model", "Mô hình Groq (camera/ảnh)", "qwen/qwen3.8-27b")
     )
 
     private fun cfg(k: String) = prefs.getString(k, null)?.takeIf { it.isNotBlank() }
@@ -92,7 +113,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         return if (!saved.isNullOrEmpty()) saved else defaultMemory
     }
 
-    // Cập nhật % pin thực tế vào ô vuông POWER
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
@@ -114,7 +134,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val d = resources.displayMetrics.density
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
-        // 1. LOGO ARC REACTOR (bg_reactor.png) Ở CHÍNH GIỮA — XOAY TRÒN LIÊN TỤC
+        // 1. LOGO ARC REACTOR XOAY TRÒN LIÊN TỤC
         imgReactor = ImageView(this).apply {
             val resId = resources.getIdentifier("bg_reactor", "drawable", packageName)
             if (resId != 0) setImageResource(resId)
@@ -137,7 +157,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(imgReactor, FrameLayout.LayoutParams(reactorSize, reactorSize, Gravity.CENTER))
         startSpinning()
 
-        // 2. Ô VUÔNG GHI POWER (HIỂN THỊ % PIN THIẾT BỊ)
+        // 2. Ô VUÔNG POWER HIỂN THỊ PIN
         powerBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -160,7 +180,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         tvPowerState = TextView(this).apply {
             text = "ONLINE"
             textSize = 8f
-            typeface = Typeface.MONOSPACE
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
             gravity = Gravity.CENTER
         }
         powerBox.addView(tvPowerTitle)
@@ -170,7 +190,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             rightMargin = (14 * d).toInt()
         })
 
-        // 3. NÚT MỜ GÓC TRÊN: ✕ THOÁT & ⚙ CÀI ĐẶT
+        // 3. THANH TRÊN: ✕ THOÁT | CAM: SAU/TRƯỚC/TẮT | ⚙ CÀI ĐẶT
         val topBar = RelativeLayout(this).apply {
             setPadding((16 * d).toInt(), (20 * d).toInt(), (16 * d).toInt(), 0)
         }
@@ -191,14 +211,25 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val btnClose = circleBtn("✕") { finish() }.apply {
             (layoutParams as RelativeLayout.LayoutParams).addRule(RelativeLayout.ALIGN_PARENT_START)
         }
+        btnCam = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding((14 * d).toInt(), (6 * d).toInt(), (14 * d).toInt(), (6 * d).toInt())
+            layoutParams = RelativeLayout.LayoutParams(-2, (36 * d).toInt()).apply {
+                addRule(RelativeLayout.CENTER_IN_PARENT)
+            }
+            setOnClickListener { cycleCameraMode() }
+        }
         val btnSettings = circleBtn("⚙") { settings() }.apply {
             (layoutParams as RelativeLayout.LayoutParams).addRule(RelativeLayout.ALIGN_PARENT_END)
         }
         topBar.addView(btnClose)
+        topBar.addView(btnCam)
         topBar.addView(btnSettings)
         root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        // 4. KHUNG CHỮ & Ô NHẬP LỆNH DƯỚI CÙNG
+        // 4. KHUNG CHỮ & Ô NHẬP
         val bottomBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding((18 * d).toInt(), (8 * d).toInt(), (18 * d).toInt(), (20 * d).toInt())
@@ -255,15 +286,263 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         applyThemeColor()
         loadHistory()
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-
-        // Khởi tạo Android TextToSpeech
         tts = TextToSpeech(this, this)
-
         initSpeech()
+
+        val needPerms = mutableListOf<String>()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 100)
+            needPerms.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            needPerms.add(Manifest.permission.CAMERA)
+        }
+        if (needPerms.isNotEmpty()) {
+            requestPermissions(needPerms.toTypedArray(), 100)
         } else {
             scheduleListen(600)
+            startCameraAnalysis()
+        }
+        updateCamBadge()
+    }
+
+    override fun onRequestPermissionsResult(req: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(req, perms, res)
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+            isActive && autoChat && !busy && !speaking && !listening) {
+            scheduleListen(400)
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED && cameraEnabled) {
+            startCameraAnalysis()
+        }
+        updateCamBadge()
+    }
+
+    // --- CAMERAX (ON-DEMAND + ĐỔI TRƯỚC/SAU/TẮT) ---
+    private fun cycleCameraMode() {
+        when {
+            !cameraEnabled -> {
+                cameraEnabled = true
+                cameraLens = CameraSelector.LENS_FACING_BACK
+                if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.CAMERA), 101)
+                } else {
+                    startCameraAnalysis()
+                }
+                say("Đã bật camera sau.")
+            }
+            cameraLens == CameraSelector.LENS_FACING_BACK -> {
+                cameraLens = CameraSelector.LENS_FACING_FRONT
+                startCameraAnalysis()
+                say("Đã chuyển sang camera trước.")
+            }
+            else -> {
+                cameraEnabled = false
+                unbindCamera()
+                say("Đã tắt camera.")
+            }
+        }
+        updateCamBadge()
+    }
+
+    private fun updateCamBadge() {
+        val d = resources.displayMetrics.density
+        val accent = getAccentColor()
+        val hasPerm = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val on = cameraEnabled && hasPerm
+        btnCam.text = when {
+            !cameraEnabled -> "CAM: TẮT"
+            !hasPerm -> "CAM: CHỜ"
+            cameraLens == CameraSelector.LENS_FACING_FRONT -> "CAM: TRƯỚC"
+            else -> "CAM: SAU"
+        }
+        btnCam.setTextColor(if (on) accent else Color.parseColor("#88FFFFFF"))
+        btnCam.background = GradientDrawable().apply {
+            cornerRadius = 18 * d
+            setColor(Color.parseColor("#26000000"))
+            setStroke((1.2f * d).toInt(), if (on) accent else Color.parseColor("#44FFFFFF"))
+        }
+    }
+
+    private fun startCameraAnalysis() {
+        if (!cameraEnabled) {
+            unbindCamera()
+            updateCamBadge()
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            updateCamBadge()
+            return
+        }
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            try {
+                val provider = future.get()
+                cameraProvider = provider
+                provider.unbindAll()
+                activeCamera = null
+
+                if (!cameraEnabled || !isActive) {
+                    updateCamBadge()
+                    return@addListener
+                }
+
+                val analysis = ImageAnalysis.Builder()
+                    .setTargetResolution(Size(640, 480))
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+
+                analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                    try {
+                        val needFrame = synchronized(captureLock) { pendingCapture != null }
+                        if (needFrame) {
+                            val b64 = imageProxyToBase64(imageProxy)
+                            finishCapture(b64)
+                        }
+                    } finally {
+                        imageProxy.close()
+                    }
+                }
+
+                val selector = CameraSelector.Builder()
+                    .requireLensFacing(cameraLens)
+                    .build()
+
+                activeCamera = provider.bindToLifecycle(this, selector, analysis)
+                updateCamBadge()
+            } catch (e: Exception) {
+                activeCamera = null
+                updateCamBadge()
+                runOnUiThread { say("Không mở được camera: ${e.message}") }
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun unbindCamera() {
+        activeCamera = null
+        try { cameraProvider?.unbindAll() } catch (_: Exception) {}
+        synchronized(captureLock) { pendingCapture = null }
+        mainHandler.removeCallbacks(captureTimeoutRunnable)
+    }
+
+    private fun captureFrame(onResult: (String?) -> Unit) {
+        if (!cameraEnabled || activeCamera == null ||
+            checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            onResult(null)
+            return
+        }
+        synchronized(captureLock) { pendingCapture = onResult }
+        mainHandler.removeCallbacks(captureTimeoutRunnable)
+        mainHandler.postDelayed(captureTimeoutRunnable, 1500)
+    }
+
+    private fun finishCapture(b64: String?) {
+        val cb = synchronized(captureLock) {
+            val c = pendingCapture
+            pendingCapture = null
+            c
+        }
+        if (cb != null) {
+            mainHandler.removeCallbacks(captureTimeoutRunnable)
+            mainHandler.post { cb(b64) }
+        }
+    }
+
+    private fun yuv420ToNv21(image: ImageProxy): ByteArray {
+        val width = image.width
+        val height = image.height
+        val ySize = width * height
+        val uvSize = width * height / 2
+        val nv21 = ByteArray(ySize + uvSize)
+
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
+
+        val yBuffer = yPlane.buffer.duplicate()
+        val uBuffer = uPlane.buffer.duplicate()
+        val vBuffer = vPlane.buffer.duplicate()
+
+        val yRowStride = yPlane.rowStride
+        val yPixelStride = yPlane.pixelStride
+        var pos = 0
+        for (row in 0 until height) {
+            val rowStart = row * yRowStride
+            if (yPixelStride == 1) {
+                val copyLen = minOf(width, yBuffer.limit() - rowStart)
+                if (copyLen > 0) {
+                    yBuffer.position(rowStart)
+                    yBuffer.get(nv21, pos, copyLen)
+                }
+                pos += width
+            } else {
+                for (col in 0 until width) {
+                    val idx = rowStart + col * yPixelStride
+                    nv21[pos++] = if (idx < yBuffer.limit()) yBuffer.get(idx) else 0
+                }
+            }
+        }
+
+        val uvHeight = height / 2
+        val uvWidth = width / 2
+        val uRowStride = uPlane.rowStride
+        val uPixelStride = uPlane.pixelStride
+        val vRowStride = vPlane.rowStride
+        val vPixelStride = vPlane.pixelStride
+
+        for (row in 0 until uvHeight) {
+            val uRowStart = row * uRowStride
+            val vRowStart = row * vRowStride
+            for (col in 0 until uvWidth) {
+                val vIdx = vRowStart + col * vPixelStride
+                val uIdx = uRowStart + col * uPixelStride
+                if (vIdx < vBuffer.limit() && uIdx < uBuffer.limit()) {
+                    nv21[pos++] = vBuffer.get(vIdx)
+                    nv21[pos++] = uBuffer.get(uIdx)
+                } else {
+                    nv21[pos++] = 128.toByte()
+                    nv21[pos++] = 128.toByte()
+                }
+            }
+        }
+        return nv21
+    }
+
+    private fun imageProxyToBase64(image: ImageProxy): String? {
+        if (image.format != ImageFormat.YUV_420_888) return null
+        return try {
+            val nv21 = yuv420ToNv21(image)
+            val yuvImage = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
+            val jpegOut = ByteArrayOutputStream()
+            yuvImage.compressToJpeg(Rect(0, 0, image.width, image.height), 70, jpegOut)
+            val rawBytes = jpegOut.toByteArray()
+
+            val rawBmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+            val rotation = image.imageInfo.rotationDegrees.toFloat()
+            val rotatedBmp = if (rotation != 0f) {
+                val matrix = Matrix().apply { postRotate(rotation) }
+                Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, matrix, true)
+            } else {
+                rawBmp
+            }
+            if (rotatedBmp !== rawBmp) rawBmp.recycle()
+
+            val maxDim = maxOf(rotatedBmp.width, rotatedBmp.height)
+            val finalBmp = if (maxDim > 640) {
+                val ratio = 640f / maxDim
+                val w = (rotatedBmp.width * ratio).toInt().coerceAtLeast(1)
+                val h = (rotatedBmp.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(rotatedBmp, w, h, true)
+            } else {
+                rotatedBmp
+            }
+            if (finalBmp !== rotatedBmp) rotatedBmp.recycle()
+
+            val out = ByteArrayOutputStream()
+            finalBmp.compress(Bitmap.CompressFormat.JPEG, 70, out)
+            finalBmp.recycle()
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -271,12 +550,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (status == TextToSpeech.SUCCESS) {
             val res = tts?.setLanguage(Locale("vi", "VN"))
             ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
-            tts?.setSpeechRate(1.05f) // Tốc độ nói hơi nhanh nhẹ cho tự nhiên
-            tts?.setPitch(0.95f)      // Giọng trầm hơn một chút kiểu JARVIS
+            tts?.setSpeechRate(1.05f)
+            tts?.setPitch(0.95f)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    speaking = true
-                }
+                override fun onStart(utteranceId: String?) { speaking = true }
                 override fun onDone(utteranceId: String?) {
                     runOnUiThread {
                         speaking = false
@@ -316,6 +593,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         } else {
             imgReactor.setColorFilter(accent, PorterDuff.Mode.MULTIPLY)
         }
+        updateCamBadge()
     }
 
     private fun saveHistory() {
@@ -333,7 +611,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         } catch (_: Exception) {}
     }
 
-    // CÀI ĐẶT RÚT GỌN: 3 mục (API Groq | Bộ nhớ cố định | Màu sắc 7 màu)
     private fun settings() {
         stopListening()
         val items = arrayOf("1. API (Groq)", "2. Bộ nhớ lưu trữ cố định", "3. Màu sắc giao diện (7 màu)")
@@ -469,9 +746,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onError(error: Int) {
                     listening = false
-                    if (isActive && autoChat && !busy && !speaking) {
-                        scheduleListen(800)
-                    }
+                    if (isActive && autoChat && !busy && !speaking) scheduleListen(800)
                 }
                 override fun onResults(results: Bundle?) {
                     listening = false
@@ -493,16 +768,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private val listenRunnable = Runnable {
-        if (isActive && autoChat && !busy && !speaking && !listening) {
-            startSilentListening()
-        }
+        if (isActive && autoChat && !busy && !speaking && !listening) startSilentListening()
     }
 
     private fun startSilentListening() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 100)
-            return
-        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         if (busy || speaking || listening) return
         try {
             val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -521,21 +791,64 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         try { speech?.cancel() } catch (_: Exception) {}
     }
 
-    override fun onRequestPermissionsResult(req: Int, perms: Array<out String>, res: IntArray) {
-        if (req == 100 && res.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            scheduleListen(400)
-        } else {
-            say("Chưa cấp quyền micro.")
-        }
-    }
-
     private fun command(q: String): String? {
-        val s = q.lowercase().trim().trimEnd('.', '!')
+        val s = q.lowercase().trim().trimEnd('.', '!', '?')
+        // Điều khiển đèn pin (ưu tiên CameraX khi đang giữ camera sau)
         if (s == "bật đèn pin" || s == "tắt đèn pin") {
-            val cm = getSystemService(CameraManager::class.java)
-            val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true } ?: return "Máy không có đèn pin."
-            cm.setTorchMode(id, s.startsWith("bật"))
-            return "Đã ${s.substringBefore(' ')} đèn pin."
+            val enable = s.startsWith("bật")
+            val cam = activeCamera
+            return if (cam != null && cam.cameraInfo.hasFlashUnit()) {
+                cam.cameraControl.enableTorch(enable)
+                "Đã ${if (enable) "bật" else "tắt"} đèn pin."
+            } else {
+                val cm = getSystemService(CameraManager::class.java)
+                val id = cm.cameraIdList.firstOrNull {
+                    cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                } ?: return "Máy không có đèn pin."
+                cm.setTorchMode(id, enable)
+                "Đã ${if (enable) "bật" else "tắt"} đèn pin."
+            }
+        }
+        // Điều khiển camera bằng giọng nói
+        when (s) {
+            "tắt camera", "đóng camera" -> {
+                cameraEnabled = false
+                unbindCamera()
+                updateCamBadge()
+                return "Đã tắt camera."
+            }
+            "bật camera", "mở camera" -> {
+                cameraEnabled = true
+                if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.CAMERA), 101)
+                    updateCamBadge()
+                    return "Cần cấp quyền camera trước."
+                }
+                startCameraAnalysis()
+                return "Đã bật camera."
+            }
+            "camera trước", "bật camera trước", "mở camera trước", "chuyển camera trước", "đổi sang camera trước" -> {
+                cameraEnabled = true
+                cameraLens = CameraSelector.LENS_FACING_FRONT
+                startCameraAnalysis()
+                return "Đã chuyển sang camera trước."
+            }
+            "camera sau", "bật camera sau", "mở camera sau", "chuyển camera sau", "đổi sang camera sau" -> {
+                cameraEnabled = true
+                cameraLens = CameraSelector.LENS_FACING_BACK
+                startCameraAnalysis()
+                return "Đã chuyển sang camera sau."
+            }
+            "đổi camera", "chuyển camera", "lật camera" -> {
+                cameraEnabled = true
+                cameraLens = if (cameraLens == CameraSelector.LENS_FACING_BACK) {
+                    CameraSelector.LENS_FACING_FRONT
+                } else {
+                    CameraSelector.LENS_FACING_BACK
+                }
+                startCameraAnalysis()
+                return if (cameraLens == CameraSelector.LENS_FACING_FRONT) "Đã chuyển sang camera trước." else "Đã chuyển sang camera sau."
+            }
         }
         Regex("^đặt báo thức (?:lúc )?(\\d{1,2})(?: ?giờ|:|h) ?(\\d{1,2})?(?: phút)?$").find(s)?.let {
             val h = it.groupValues[1].toInt(); val m = it.groupValues[2].toIntOrNull() ?: 0
@@ -553,6 +866,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         return null
     }
 
+    private fun needsVision(q: String): Boolean {
+        val s = q.lowercase()
+        val keywords = listOf(
+            "nhìn", "xem đây", "xem giúp", "xem hộ", "đây là gì", "cái gì đây",
+            "trước mặt", "phía trước", "đọc giúp", "chữ gì", "màu gì",
+            "trên tay", "trong hình", "mô tả cảnh", "vật gì", "ai đây", "cầm gì", "quan sát"
+        )
+        return keywords.any { s.contains(it) }
+    }
+
     private fun ask(q: String) {
         stopListening()
         say("Đang xử lý: \"$q\"")
@@ -563,21 +886,63 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         busy = true
+        if (needsVision(q)) {
+            if (!cameraEnabled || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                val msg = "Camera đang tắt hoặc chưa được cấp quyền. Ngài chạm nút CAM hoặc nói bật camera nhé."
+                say(msg)
+                speak(msg)
+                return
+            }
+            say("Đang quan sát qua camera...")
+            captureFrame { frameB64 ->
+                if (frameB64 == null) {
+                    val msg = "Chưa lấy được khung hình từ camera, Ngài thử lại nhé."
+                    say(msg)
+                    speak(msg)
+                } else {
+                    sendToGroq(q, frameB64)
+                }
+            }
+        } else {
+            sendToGroq(q, null)
+        }
+    }
+
+    private fun sendToGroq(q: String, frameB64: String?) {
         val mem = getMemoryText()
-        val sysPrompt = "Bạn là JARVIS, trợ lý giọng nói. Luôn trả lời bằng tiếng Việt, ngắn gọn, tự nhiên, không dùng markdown hay emoji. Bạn không tự điều khiển được điện thoại, đừng nói là đã làm." +
+        val sysPrompt = "Bạn là JARVIS, trợ lý giọng nói có thể nhìn qua camera. Luôn trả lời bằng tiếng Việt, ngắn gọn, tự nhiên, không dùng markdown hay emoji." +
             if (mem.isNotEmpty()) "\nBộ nhớ cố định về người dùng (luôn tuân theo): $mem" else ""
-        val user = JSONObject().put("role", "user").put("content", q)
+
+        val useVision = !frameB64.isNullOrEmpty()
+        val targetModel = if (useVision) cfg("vision_model") else cfg("model")
+
+        val userContent: Any = if (useVision) {
+            JSONArray()
+                .put(JSONObject().put("type", "text").put("text", q))
+                .put(
+                    JSONObject().put("type", "image_url").put(
+                        "image_url",
+                        JSONObject().put("url", "data:image/jpeg;base64,$frameB64")
+                    )
+                )
+        } else {
+            q
+        }
+
+        val userMsgForApi = JSONObject().put("role", "user").put("content", userContent)
+        val userMsgForHistory = JSONObject().put("role", "user").put("content", q)
         val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", sysPrompt))
         history.forEach { msgs.put(it) }
-        msgs.put(user)
-        val model = cfg("model")
+        msgs.put(userMsgForApi)
+
         thread {
             try {
-                val body = JSONObject().put("model", model).put("messages", msgs)
+                val body = JSONObject().put("model", targetModel).put("messages", msgs)
                 val res = post("https://api.groq.com/openai/v1/chat/completions", cfg("groq"), body)
                 val a = JSONObject(String(res)).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim()
                 runOnUiThread {
-                    history.add(user); history.add(JSONObject().put("role", "assistant").put("content", a))
+                    history.add(userMsgForHistory)
+                    history.add(JSONObject().put("role", "assistant").put("content", a))
                     while (history.size > 16) history.removeAt(0)
                     saveHistory()
                     say(a)
@@ -624,12 +989,24 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         isActive = true
         hideSystemBars()
         startSpinning()
+        if (cameraEnabled && activeCamera == null &&
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            startCameraAnalysis()
+        }
+        updateCamBadge()
         if (autoChat) scheduleListen(600)
     }
 
     override fun onPause() {
         isActive = false
         mainHandler.removeCallbacks(listenRunnable)
+        mainHandler.removeCallbacks(captureTimeoutRunnable)
+        synchronized(captureLock) {
+            if (pendingCapture != null) {
+                pendingCapture = null
+                busy = false
+            }
+        }
         stopListening()
         super.onPause()
     }
@@ -638,6 +1015,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         isActive = false
         mainHandler.removeCallbacksAndMessages(null)
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
+        unbindCamera()
+        cameraExecutor.shutdown()
         spinAnim?.cancel()
         stopVoice()
         tts?.shutdown()
