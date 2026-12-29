@@ -1159,6 +1159,27 @@ private fun showNewsDialog() {
             }
             return "Hôm nay là ${fmt.format(java.util.Date())}, thưa Ngài."
         }
+        // Hỏi thời tiết (mặc định Thái Nguyên, có thể kèm tên tỉnh/thành)
+        if (s.contains("thời tiết") || s.contains("trời có mưa") || s.contains("có mưa không") || s.contains("bao nhiêu độ")) {
+            val city = when {
+                s.contains(" ở ") -> s.substringAfter(" ở ")
+                s.contains(" tại ") -> s.substringAfter(" tại ")
+                else -> null
+            }?.replace(Regex("(hôm nay|ngày mai|bây giờ|hiện tại|không|thế nào|như thế nào)"), "")
+                ?.trim()
+                ?.takeIf { it.length >= 2 }
+
+            busy = true
+            say("Đang kiểm tra thời tiết${if (city != null) " tại $city" else " tại Thái Nguyên"}...")
+            thread {
+                val res = fetchWeather(city)
+                runOnUiThread {
+                    say(res)
+                    speak(res)
+                }
+            }
+            return ""
+        }
         // Lệnh bản tin JARVIS (chạy trước needsVision)
         val sNews = s.replace("tin tức", "tin")
         if (sNews == "dừng đọc" || sNews == "dừng đọc tin" || sNews == "tắt bản tin" || sNews == "dừng tin") {
@@ -1410,6 +1431,72 @@ private fun speakLong(text: String) {
             val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val uid = if (idx == chunks.lastIndex) "jarvis_utt_${System.currentTimeMillis()}" else "jarvis_chunk_$idx"
             tts?.speak(part, mode, null, uid)
+        }
+    }
+private fun fetchWeather(place: String?): String {
+        return try {
+            var lat = 21.5942
+            var lon = 105.8482
+            var label = "Thái Nguyên"
+
+            if (!place.isNullOrBlank()) {
+                val qEnc = java.net.URLEncoder.encode(place.trim(), "UTF-8")
+                val geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=$qEnc&count=1&language=vi&format=json"
+                val gc = java.net.URL(geoUrl).openConnection() as java.net.HttpURLConnection
+                gc.connectTimeout = 8000
+                gc.readTimeout = 8000
+                if (gc.responseCode in 200..299) {
+                    val gRes = gc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val arr = JSONObject(gRes).optJSONArray("results")
+                    if (arr != null && arr.length() > 0) {
+                        val first = arr.getJSONObject(0)
+                        lat = first.getDouble("latitude")
+                        lon = first.getDouble("longitude")
+                        label = first.optString("name", place)
+                    }
+                }
+            }
+
+            val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
+                "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m" +
+                "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
+                "&timezone=Asia%2FBangkok&forecast_days=1"
+            val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            c.connectTimeout = 8000
+            c.readTimeout = 8000
+            if (c.responseCode !in 200..299) return "Chưa lấy được dữ liệu thời tiết lúc này, thưa Ngài."
+
+            val root = JSONObject(c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+            val cur = root.getJSONObject("current")
+            val temp = Math.round(cur.getDouble("temperature_2m"))
+            val feel = Math.round(cur.getDouble("apparent_temperature"))
+            val hum = cur.getInt("relative_humidity_2m")
+            val wind = Math.round(cur.getDouble("wind_speed_10m"))
+            val code = cur.getInt("weather_code")
+
+            val daily = root.getJSONObject("daily")
+            val tMax = Math.round(daily.getJSONArray("temperature_2m_max").getDouble(0))
+            val tMin = Math.round(daily.getJSONArray("temperature_2m_min").getDouble(0))
+            val rainProb = daily.getJSONArray("precipitation_probability_max").optInt(0, 0)
+
+            val desc = when (code) {
+                0 -> "trời quang"
+                1, 2 -> "ít mây"
+                3 -> "nhiều mây"
+                45, 48 -> "có sương mù"
+                51, 53, 55, 56, 57 -> "có mưa phùn"
+                61, 63, 65, 66, 67 -> "có mưa"
+                71, 73, 75, 77 -> "có tuyết"
+                80, 81, 82 -> "có mưa rào"
+                95, 96, 99 -> "có dông"
+                else -> "thời tiết ổn định"
+            }
+
+            "Thời tiết tại $label hiện tại $desc, nhiệt độ $temp độ C, cảm giác như $feel độ, " +
+                "độ ẩm $hum phần trăm, gió $wind ki lô mét một giờ. " +
+                "Hôm nay dao động từ $tMin đến $tMax độ, khả năng mưa cao nhất $rainProb phần trăm."
+        } catch (_: Exception) {
+            "Không kết nối được máy chủ thời tiết, Ngài kiểm tra mạng giúp tôi nhé."
         }
     }
     private fun post(url: String, key: String, body: JSONObject): ByteArray {
