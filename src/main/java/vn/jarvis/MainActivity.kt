@@ -58,10 +58,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     // Tỷ lệ cắt cho bg_reactor.png (v1) - tính theo cạnh ngắn của ảnh
     private val V1_CX = 0.50f
     private val V1_CY = 0.50f
-    private val V1_CORE_R = 0.282f
+    private val V1_CORE_R = 0.285f
     private val V1_RING_OUTER_R = 0.49f
     // Tỷ lệ cắt cho v2.jpg (tính theo cạnh ngắn của ảnh)
-    private val V2_CX = 0.50f
+    private val V2_CX = 0.488f
     private val V2_CY = 0.502f
     private val V2_CORE_R = 0.312f
     private val V2_RING_OUTER_R = 0.382f
@@ -673,7 +673,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             "2. Bộ nhớ lưu trữ cố định",
             "3. Giao diện lõi: $verText",
             "4. Màu sắc giao diện (7 màu)",
-            "5. Bản tin JARVIS (6 giờ/lần)"
+            "5. Bản tin JARVIS (6 giờ/lần)",
+            "6. Căn chỉnh viền lõi ($verText)"
         )
         AlertDialog.Builder(this)
             .setTitle("Cài đặt JARVIS")
@@ -684,13 +685,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     2 -> showUiVersionDialog()
                     3 -> showColorDialog()
                     4 -> showNewsDialog()
+                    5 -> showAlignDialog()
                 }
             }
             .setNegativeButton("Đóng") { _, _ -> if (autoChat) scheduleListen(500) }
             .setOnCancelListener { if (autoChat) scheduleListen(500) }
             .show()
     }
-
     private fun showUiVersionDialog() {
         val options = arrayOf("v1 (Bản cũ)", "v2 (Bản mới)")
         val checkedIdx = if (getUiVersion() == "v2") 1 else 0
@@ -710,6 +711,76 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             }
             .setNegativeButton("Hủy") { _, _ -> if (autoChat) scheduleListen(500) }
             .show()
+    }
+    private fun showAlignDialog() {
+        val isV2 = getUiVersion() == "v2"
+        val defCx = if (isV2) V2_CX else V1_CX
+        val defCy = if (isV2) V2_CY else V1_CY
+        val defCore = if (isV2) V2_CORE_R else V1_CORE_R
+        val defOuter = if (isV2) V2_RING_OUTER_R else V1_RING_OUTER_R
+        val d = resources.displayMetrics.density
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((14 * d).toInt(), (8 * d).toInt(), (14 * d).toInt(), (4 * d).toInt())
+        }
+
+        fun addRow(label: String, key: String, def: Float, minV: Float, maxV: Float, step: Float) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            fun fmt(v: Float) = "$label: ${Math.round(v * 1000) / 1000f}"
+            val tv = TextView(this).apply {
+                text = fmt(getAlignVal(isV2, key, def))
+                textSize = 14f
+                setTextColor(Color.WHITE)
+            }
+            fun nudge(delta: Float) {
+                val cur = getAlignVal(isV2, key, def)
+                val next = (cur + delta).coerceIn(minV, maxV)
+                setAlignVal(isV2, key, next)
+                tv.text = fmt(next)
+                reloadCurrentReactor()
+            }
+            val btnMinus = Button(this).apply {
+                text = "−"
+                setOnClickListener { nudge(-step) }
+            }
+            val btnPlus = Button(this).apply {
+                text = "+"
+                setOnClickListener { nudge(step) }
+            }
+            row.addView(tv, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(btnMinus, LinearLayout.LayoutParams((48 * d).toInt(), (40 * d).toInt()))
+            row.addView(btnPlus, LinearLayout.LayoutParams((48 * d).toInt(), (40 * d).toInt()))
+            box.addView(row)
+        }
+
+        addRow("Tâm ngang (CX)", "cx", defCx, 0.30f, 0.70f, 0.004f)
+        addRow("Tâm dọc (CY)", "cy", defCy, 0.30f, 0.70f, 0.004f)
+        addRow("Cỡ lõi (CORE)", "core_r", defCore, 0.15f, 0.45f, 0.004f)
+        addRow("Viền ngoài (OUTER)", "outer_r", defOuter, 0.25f, 0.60f, 0.004f)
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Căn chỉnh viền ${if (isV2) "v2" else "v1"}")
+            .setView(box)
+            .setNeutralButton("Mặc định") { _, _ ->
+                listOf("cx", "cy", "core_r", "outer_r").forEach {
+                    prefs.edit().remove((if (isV2) "v2_" else "v1_") + it).apply()
+                }
+                reloadCurrentReactor()
+                showAlignDialog()
+            }
+            .setPositiveButton("Xong") { _, _ -> if (autoChat) scheduleListen(500) }
+            .setOnCancelListener { if (autoChat) scheduleListen(500) }
+            .create()
+
+        dlg.window?.apply {
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setGravity(Gravity.BOTTOM)
+        }
+        dlg.show()
     }
     private fun showApiDialog() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 24, 48, 16) }
@@ -871,6 +942,30 @@ private fun showNewsDialog() {
         if (spinAnim?.isRunning != true) spinAnim?.start()
     }
 
+    private fun getAlignVal(isV2: Boolean, key: String, def: Float): Float {
+        val prefix = if (isV2) "v2_" else "v1_"
+        return prefs.getFloat(prefix + key, def)
+    }
+
+    private fun setAlignVal(isV2: Boolean, key: String, value: Float) {
+        val prefix = if (isV2) "v2_" else "v1_"
+        prefs.edit().putFloat(prefix + key, value).apply()
+    }
+
+    private fun reloadCurrentReactor() {
+        val isV2 = getUiVersion() == "v2"
+        imgReactorRing.setImageDrawable(null)
+        imgReactorCore.setImageDrawable(null)
+        if (isV2) {
+            v2RingBmp?.recycle(); v2RingBmp = null
+            v2CoreBmp?.recycle(); v2CoreBmp = null
+        } else {
+            v1RingBmp?.recycle(); v1RingBmp = null
+            v1CoreBmp?.recycle(); v1CoreBmp = null
+        }
+        applyThemeColor()
+    }
+
     private fun ensureReactorBitmaps(isV2: Boolean): Boolean {
         if (isV2 && v2RingBmp != null && v2CoreBmp != null) return true
         if (!isV2 && v1RingBmp != null && v1CoreBmp != null) return true
@@ -879,12 +974,12 @@ private fun showNewsDialog() {
         if (resId == 0) return false
         val opts = BitmapFactory.Options().apply { inScaled = false }
         val raw = BitmapFactory.decodeResource(resources, resId, opts) ?: return false
+        val cxRatio = getAlignVal(isV2, "cx", if (isV2) V2_CX else V1_CX)
+        val cyRatio = getAlignVal(isV2, "cy", if (isV2) V2_CY else V1_CY)
+        val coreR = getAlignVal(isV2, "core_r", if (isV2) V2_CORE_R else V1_CORE_R)
+        val outerR = getAlignVal(isV2, "outer_r", if (isV2) V2_RING_OUTER_R else V1_RING_OUTER_R)
         return try {
-            val (ring, core) = if (isV2) {
-                buildLayers(raw, V2_CX, V2_CY, V2_CORE_R, V2_RING_OUTER_R)
-            } else {
-                buildLayers(raw, V1_CX, V1_CY, V1_CORE_R, V1_RING_OUTER_R)
-            }
+            val (ring, core) = buildLayers(raw, cxRatio, cyRatio, coreR, outerR)
             if (isV2) {
                 v2RingBmp = ring
                 v2CoreBmp = core
@@ -910,44 +1005,58 @@ private fun showNewsDialog() {
         val base = minOf(src.width, src.height).toFloat()
         val cx = src.width * cxRatio
         val cy = src.height * cyRatio
-        val outerR = base * outerRatioOfBase
-        val coreR = base * coreRatioOfBase
+        val outerR = maxOf(base * outerRatioOfBase, 10f)
+        val coreR = minOf(base * coreRatioOfBase, outerR * 0.99f)
         val outSize = 720
         val center = outSize / 2f
-        val srcRect = Rect(
-            (cx - outerR).toInt().coerceIn(0, src.width - 1),
-            (cy - outerR).toInt().coerceIn(0, src.height - 1),
-            (cx + outerR).toInt().coerceIn(1, src.width),
-            (cy + outerR).toInt().coerceIn(1, src.height)
-        )
-        val dstRect = RectF(0f, 0f, outSize.toFloat(), outSize.toFloat())
+        val scale = outSize / (2f * outerR)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-        val coreRatio = (coreR / outerR).coerceIn(0.1f, 0.99f)
-        val coreBmp = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
-        Canvas(coreBmp).apply {
-            paint.xfermode = null
-            paint.color = Color.WHITE
-            drawCircle(center, center, center * coreRatio, paint)
-            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-            drawBitmap(src, srcRect, dstRect, paint)
-            paint.xfermode = null
-        }
+        // Dựng ảnh vuông đúng tâm (cx, cy), giữ nguyên tỷ lệ 1:1 dù sát mép
+        val squareBmp = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
+        return try {
+            Canvas(squareBmp).apply {
+                drawBitmap(
+                    src,
+                    null,
+                    RectF(
+                        center - cx * scale,
+                        center - cy * scale,
+                        center + (src.width - cx) * scale,
+                        center + (src.height - cy) * scale
+                    ),
+                    paint
+                )
+            }
 
-        val holeRatio = ((coreR - base * 0.004f) / outerR).coerceIn(0.05f, coreRatio)
-        val ringBmp = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
-        Canvas(ringBmp).apply {
-            paint.xfermode = null
-            paint.color = Color.WHITE
-            drawCircle(center, center, center, paint)
-            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-            drawBitmap(src, srcRect, dstRect, paint)
-            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
-            paint.color = Color.WHITE
-            drawCircle(center, center, center * holeRatio, paint)
-            paint.xfermode = null
+            val coreRatio = (coreR / outerR).coerceIn(0.1f, 0.99f)
+            val coreBmp = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
+            Canvas(coreBmp).apply {
+                paint.xfermode = null
+                paint.color = Color.WHITE
+                drawCircle(center, center, center * coreRatio, paint)
+                paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+                drawBitmap(squareBmp, 0f, 0f, paint)
+                paint.xfermode = null
+            }
+
+            val holeRatio = ((coreR - base * 0.004f) / outerR).coerceIn(0.05f, coreRatio)
+            val ringBmp = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
+            Canvas(ringBmp).apply {
+                paint.xfermode = null
+                paint.color = Color.WHITE
+                drawCircle(center, center, center, paint)
+                paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+                drawBitmap(squareBmp, 0f, 0f, paint)
+                paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                paint.color = Color.WHITE
+                drawCircle(center, center, center * holeRatio, paint)
+                paint.xfermode = null
+            }
+            ringBmp to coreBmp
+        } finally {
+            squareBmp.recycle()
         }
-        return ringBmp to coreBmp
     }
     private fun makeTintFilter(color: Int): ColorMatrixColorFilter {
         val r = Color.red(color) / 255f
@@ -1038,41 +1147,51 @@ private fun showNewsDialog() {
     private fun command(q: String): String? {
         val s = q.lowercase().trim().trimEnd('.', '!', '?')
         // Lệnh bản tin JARVIS (chạy trước needsVision)
-        if (s == "dừng đọc" || s == "dừng đọc tin" || s == "tắt bản tin") {
+        val sNews = s.replace("tin tức", "tin")
+        if (sNews == "dừng đọc" || sNews == "dừng đọc tin" || sNews == "tắt bản tin" || sNews == "dừng tin") {
             stopVoice()
             return "Đã dừng đọc bản tin."
         }
-        if (s.contains("cập nhật tin") || s.contains("làm mới tin")) {
+        if (sNews.contains("cập nhật tin") || sNews.contains("làm mới tin") || sNews.contains("tải lại tin")) {
             refreshNewsNow(autoRead = false)
             return ""
         }
-        if (s.contains("điểm tin") || s.contains("bản tin") || s.contains("đọc tin") || s.contains("xem tin") || s.contains("tin hôm nay")) {
-            playFullNews()
-            return ""
-        }
         val catMap = mapOf(
-            "tin thời sự" to "Thời sự Việt Nam",
-            "tin thế giới" to "Thế giới",
-            "tin công nghệ" to "Công nghệ",
-            "tin khoa học" to "Khoa học",
-            "tin kinh tế" to "Kinh tế",
-            "tin giáo dục" to "Giáo dục",
-            "tin thể thao" to "Thể thao"
+            "thời sự" to "Thời sự Việt Nam",
+            "thế giới" to "Thế giới",
+            "công nghệ" to "Công nghệ",
+            "khoa học" to "Khoa học",
+            "kinh tế" to "Kinh tế",
+            "giáo dục" to "Giáo dục",
+            "thể thao" to "Thể thao"
         )
-        catMap.entries.firstOrNull { s.contains(it.key) }?.let { (_, cat) ->
-            busy = true
-            say("Đang tóm tắt chuyên mục $cat...")
-            thread {
-                val res = try {
-                    JarvisNews.getCategoryBriefing(this, cat)
-                } catch (e: Exception) {
-                    "Không tóm tắt được chuyên mục $cat: ${e.message}"
+        val isNewsIntent = listOf(
+            "điểm tin", "bản tin", "đọc tin", "xem tin", "tóm tắt tin",
+            "tổng hợp tin", "tin hôm nay", "tóm tắt hôm nay", "tin mới",
+            "tin nóng", "có tin gì", "tin gì", "tin sáng", "tin trưa",
+            "tin chiều", "tin tối", "tin 24h", "tin 24 giờ",
+            "tin trong ngày", "báo hôm nay"
+        ).any { sNews.contains(it) } || s.contains("tin tức") || sNews.contains("thời sự hôm nay")
+
+        if (isNewsIntent) {
+            val matchedCat = catMap.entries.firstOrNull { sNews.contains(it.key) }?.value
+            if (matchedCat != null) {
+                busy = true
+                say("Đang tóm tắt chuyên mục $matchedCat...")
+                thread {
+                    val res = try {
+                        JarvisNews.getCategoryBriefing(this, matchedCat)
+                    } catch (e: Exception) {
+                        "Không tóm tắt được chuyên mục $matchedCat: ${e.message}"
+                    }
+                    runOnUiThread {
+                        say(res)
+                        speakLong(res)
+                    }
                 }
-                runOnUiThread {
-                    say(res)
-                    speakLong(res)
-                }
+                return ""
             }
+            playFullNews()
             return ""
         }
         // Điều khiển đèn pin (ưu tiên CameraX khi đang giữ camera sau)
