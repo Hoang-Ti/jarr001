@@ -1374,7 +1374,7 @@ private fun showNewsDialog() {
             return
         }
         speaking = true
-       tts?.speak(fixPronunciation(text), TextToSpeech.QUEUE_FLUSH, null, uid)
+       tts?.speak(fixPronunciation(text), TextToSpeech.QUEUE_FLUSH, null, "jarvis_utt_${System.currentTimeMillis()}")
     }
 private fun speakLong(text: String) {
         if (!ttsReady || tts == null) {
