@@ -309,10 +309,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
         applyThemeColor()
         loadHistory()
+        JarvisNews.schedulePeriodic(this)
+        if (JarvisNews.isStale(this)) {
+            thread { JarvisNews.syncNow(this) }
+        }
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         tts = TextToSpeech(this, this)
         initSpeech()
-
         val needPerms = mutableListOf<String>()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             needPerms.add(Manifest.permission.RECORD_AUDIO)
@@ -579,6 +582,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) { speaking = true }
                 override fun onDone(utteranceId: String?) {
+                    if (utteranceId?.startsWith("jarvis_chunk_") == true) return
                     runOnUiThread {
                         speaking = false
                         busy = false
@@ -668,7 +672,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             "1. API (Groq)",
             "2. Bộ nhớ lưu trữ cố định",
             "3. Giao diện lõi: $verText",
-            "4. Màu sắc giao diện (7 màu)"
+            "4. Màu sắc giao diện (7 màu)",
+            "5. Bản tin JARVIS (6 giờ/lần)"
         )
         AlertDialog.Builder(this)
             .setTitle("Cài đặt JARVIS")
@@ -678,6 +683,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     1 -> showMemoryDialog()
                     2 -> showUiVersionDialog()
                     3 -> showColorDialog()
+                    4 -> showNewsDialog()
                 }
             }
             .setNegativeButton("Đóng") { _, _ -> if (autoChat) scheduleListen(500) }
@@ -773,7 +779,70 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             .setNegativeButton("Hủy") { _, _ -> if (autoChat) scheduleListen(500) }
             .show()
     }
+private fun showNewsDialog() {
+        val autoText = if (JarvisNews.isAutoEnabled(this)) "BẬT" else "TẮT"
+        val items = arrayOf(
+            "Đọc bản tin 3–5 phút mới nhất",
+            "Cập nhật tin ngay bây giờ",
+            "Tự kiểm tra tin mới 6 giờ/lần: $autoText",
+            "Xem trạng thái & nguồn lỗi"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("JARVIS NEWS SYSTEM")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> playFullNews()
+                    1 -> refreshNewsNow(autoRead = true)
+                    2 -> {
+                        val next = !JarvisNews.isAutoEnabled(this)
+                        JarvisNews.setAutoEnabled(this, next)
+                        say("Đã ${if (next) "bật" else "tắt"} tự cập nhật tin 6 giờ/lần.")
+                        if (autoChat) scheduleListen(600)
+                    }
+                    3 -> {
+                        say(JarvisNews.formatStatus(this))
+                        if (autoChat) scheduleListen(1000)
+                    }
+                }
+            }
+            .setNegativeButton("Đóng") { _, _ -> if (autoChat) scheduleListen(500) }
+            .setOnCancelListener { if (autoChat) scheduleListen(500) }
+            .show()
+    }
 
+    private fun playFullNews() {
+        val cache = JarvisNews.loadCache(this)
+        if (cache == null || cache.briefingText.isBlank()) {
+            refreshNewsNow(autoRead = true)
+            return
+        }
+        busy = true
+        say("Đang đọc bản tin (${cache.verifiedClusterCount} sự kiện ≥2 nguồn)...")
+        speakLong(cache.briefingText)
+    }
+
+    private fun refreshNewsNow(autoRead: Boolean) {
+        busy = true
+        say("Đang tổng hợp tin từ VnExpress, VTV, Tuổi Trẻ, Thanh Niên...")
+        thread {
+            val cache = JarvisNews.syncNow(this)
+            runOnUiThread {
+                if (cache == null) {
+                    busy = false
+                    val msg = "Chưa tải được bản tin mới, Ngài kiểm tra mạng nhé."
+                    say(msg)
+                    speak(msg)
+                } else if (autoRead) {
+                    say("Đã cập nhật (${cache.totalArticles} bài, ${cache.verifiedClusterCount} sự kiện ≥2 nguồn). Đang đọc bản tin...")
+                    speakLong(cache.briefingText)
+                } else {
+                    val msg = "Đã cập nhật bản tin với ${cache.verifiedClusterCount} sự kiện đối chiếu từ hai nguồn trở lên."
+                    say(msg)
+                    speak(msg)
+                }
+            }
+        }
+    }
     @Suppress("DEPRECATION")
     private fun hideSystemBars() {
         window.decorView.systemUiVisibility = (
@@ -968,6 +1037,44 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun command(q: String): String? {
         val s = q.lowercase().trim().trimEnd('.', '!', '?')
+        // Lệnh bản tin JARVIS (chạy trước needsVision)
+        if (s == "dừng đọc" || s == "dừng đọc tin" || s == "tắt bản tin") {
+            stopVoice()
+            return "Đã dừng đọc bản tin."
+        }
+        if (s.contains("cập nhật tin") || s.contains("làm mới tin")) {
+            refreshNewsNow(autoRead = false)
+            return ""
+        }
+        if (s.contains("điểm tin") || s.contains("bản tin") || s.contains("đọc tin") || s.contains("xem tin") || s.contains("tin hôm nay")) {
+            playFullNews()
+            return ""
+        }
+        val catMap = mapOf(
+            "tin thời sự" to "Thời sự Việt Nam",
+            "tin thế giới" to "Thế giới",
+            "tin công nghệ" to "Công nghệ",
+            "tin khoa học" to "Khoa học",
+            "tin kinh tế" to "Kinh tế",
+            "tin giáo dục" to "Giáo dục",
+            "tin thể thao" to "Thể thao"
+        )
+        catMap.entries.firstOrNull { s.contains(it.key) }?.let { (_, cat) ->
+            busy = true
+            say("Đang tóm tắt chuyên mục $cat...")
+            thread {
+                val res = try {
+                    JarvisNews.getCategoryBriefing(this, cat)
+                } catch (e: Exception) {
+                    "Không tóm tắt được chuyên mục $cat: ${e.message}"
+                }
+                runOnUiThread {
+                    say(res)
+                    speakLong(res)
+                }
+            }
+            return ""
+        }
         // Điều khiển đèn pin (ưu tiên CameraX khi đang giữ camera sau)
         if (s == "bật đèn pin" || s == "tắt đèn pin") {
             val enable = s.startsWith("bật")
@@ -1056,8 +1163,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         say("Đang xử lý: \"$q\"")
         val done = try { command(q) } catch (e: Exception) { "Không làm được: ${e.message}" }
         if (done != null) {
-            say(done)
-            speak(done)
+            if (done.isNotEmpty()) {
+                say(done)
+                speak(done)
+            }
             return
         }
         busy = true
@@ -1142,7 +1251,25 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         speaking = true
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_utt_${System.currentTimeMillis()}")
     }
-
+private fun speakLong(text: String) {
+        if (!ttsReady || tts == null) {
+            busy = false
+            if (autoChat) scheduleListen(800)
+            return
+        }
+        val chunks = JarvisNews.splitForTts(text)
+        if (chunks.isEmpty()) {
+            busy = false
+            if (autoChat) scheduleListen(800)
+            return
+        }
+        speaking = true
+        chunks.forEachIndexed { idx, part ->
+            val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val uid = if (idx == chunks.lastIndex) "jarvis_utt_${System.currentTimeMillis()}" else "jarvis_chunk_$idx"
+            tts?.speak(part, mode, null, uid)
+        }
+    }
     private fun post(url: String, key: String, body: JSONObject): ByteArray {
         val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 60000
