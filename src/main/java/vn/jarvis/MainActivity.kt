@@ -57,9 +57,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     // Tỷ lệ cắt cho bg_reactor.png (v1) - tính theo cạnh ngắn của ảnh
     private val V1_CX = 0.496f
-    private val V1_CY = 0.464f
-    private val V1_CORE_R = 0.285f
-    private val V1_RING_OUTER_R = 0.49f
+    private val V1_CY = 0.46f
+    private val V1_CORE_R = 0.301f
+    private val V1_RING_OUTER_R = 0.458f
     // Tỷ lệ cắt cho v2.jpg (tính theo cạnh ngắn của ảnh)
     private val V2_CX = 0.492f
     private val V2_CY = 0.494f
@@ -97,7 +97,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private val defaultMemory = """
         Tên người dùng là Hoàng (Nguyễn Bá Hoàng).
-        Xưng hô với người dùng là "Ngài" hoặc "anh Hoàng", tự xưng là "tôi" hoặc "JARVIS".Tôi sống ở Thái Nguyên-Việt Nam.
+        Xưng hô với người dùng là "Ngài" , tự xưng là "tôi" hoặc "JARVIS".Tôi sống ở Thái Nguyên-Việt Nam.
        Bạn là Jarvis, trợ lý AI có giọng nói trầm ấm, điềm tĩnh, chuẩn quý tộc Anh của Paul Bettany trong Iron Man, thân thiện, thông minh.
        Nếu câu hỏi thiếu dữ kiện, hỏi lại ngắn gọn. Không bịa việc đã thực hiện.
     """.trimIndent()
@@ -577,8 +577,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (status == TextToSpeech.SUCCESS) {
             val res = tts?.setLanguage(Locale("vi", "VN"))
             ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
-            tts?.setSpeechRate(1.05f)
-            tts?.setPitch(0.95f)
+            tts?.setSpeechRate(1.02f)
+            tts?.setPitch(0.88f)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) { speaking = true }
                 override fun onDone(utteranceId: String?) {
@@ -1360,7 +1360,13 @@ private fun showNewsDialog() {
             }
         }
     }
-
+    private fun fixPronunciation(text: String): String {
+        return text
+            .replace(Regex("(?i)\\bj\\.a\\.r\\.v\\.i\\.s\\.?\\b"), "Gia vít")
+            .replace(Regex("(?i)\\bjarvis\\b"), "Gia vít")
+            .replace(Regex("(?i)\\biron\\s*man\\b"), "Ai rừn men")
+            .replace(Regex("(?i)\\btony\\s*stark\\b"), "Tô ni Sờ tác")
+    }
     private fun speak(text: String) {
         if (!ttsReady || tts == null) {
             busy = false
@@ -1368,7 +1374,7 @@ private fun showNewsDialog() {
             return
         }
         speaking = true
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_utt_${System.currentTimeMillis()}")
+       tts?.speak(fixPronunciation(text), TextToSpeech.QUEUE_FLUSH, null, uid)
     }
 private fun speakLong(text: String) {
         if (!ttsReady || tts == null) {
@@ -1376,7 +1382,7 @@ private fun speakLong(text: String) {
             if (autoChat) scheduleListen(800)
             return
         }
-        val chunks = JarvisNews.splitForTts(text)
+        val chunks = JarvisNews.splitForTts(fixPronunciation(text))
         if (chunks.isEmpty()) {
             busy = false
             if (autoChat) scheduleListen(800)
