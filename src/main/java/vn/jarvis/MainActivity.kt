@@ -305,7 +305,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         updateCamBadge()
     }
 
-    override fun onRequestPermissionsResult(req: Int, perms: Array<out String>, res: IntArray) {
+    override fun onRequestPermissionsResult(req: Int, perms: Array<String>, res: IntArray) {
         super.onRequestPermissionsResult(req, perms, res)
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
             isActive && autoChat && !busy && !speaking && !listening) {
