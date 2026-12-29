@@ -80,7 +80,16 @@ class MainActivity : Activity() {
         return try { Color.parseColor(hex) } catch (_: Exception) { Color.parseColor("#00E5FF") }
     }
 
-    private fun getMemoryText(): String = prefs.getString("permanent_memory", "")?.trim() ?: ""
+    private val defaultMemory = """
+    Tên người dùng là Hoàng (Nguyễn Bá Hoàng).
+    Xưng hô với người dùng là "Ngài" hoặc "anh Hoàng", tự xưng là "tôi" hoặc "JARVIS".
+    Bạn là Jarvis, trợ lý AI có giọng nói trầm ấm, điềm tĩnh, chuẩn quý tộc Anh của Paul Bettany trong Iron Man, thân thiện, thông minh.
+""".trimIndent()
+
+private fun getMemoryText(): String {
+    val saved = prefs.getString("permanent_memory", null)?.trim()
+    return if (!saved.isNullOrEmpty()) saved else defaultMemory
+}
 
     // Cập nhật % pin thực tế vào ô vuông POWER
     private val batteryReceiver = object : BroadcastReceiver() {
