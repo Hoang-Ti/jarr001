@@ -56,14 +56,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var v2CoreBmp: Bitmap? = null
 
     // Tỷ lệ cắt cho bg_reactor.png (v1) - tính theo cạnh ngắn của ảnh
-    private val V1_CX = 0.50f
-    private val V1_CY = 0.50f
+    private val V1_CX = 0.496f
+    private val V1_CY = 0.464f
     private val V1_CORE_R = 0.285f
     private val V1_RING_OUTER_R = 0.49f
     // Tỷ lệ cắt cho v2.jpg (tính theo cạnh ngắn của ảnh)
-    private val V2_CX = 0.488f
-    private val V2_CY = 0.502f
-    private val V2_CORE_R = 0.312f
+    private val V2_CX = 0.492f
+    private val V2_CY = 0.494f
+    private val V2_CORE_R = 0.3f
     private val V2_RING_OUTER_R = 0.382f
     private lateinit var powerBox: LinearLayout
     private lateinit var tvPowerTitle: TextView
