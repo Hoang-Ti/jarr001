@@ -97,7 +97,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private val defaultMemory = """
         Tên người dùng là Hoàng (Nguyễn Bá Hoàng).
-        Xưng hô với người dùng là "Ngài" hoặc "anh Hoàng", tự xưng là "tôi" hoặc "JARVIS".
+        Xưng hô với người dùng là "Ngài" hoặc "anh Hoàng", tự xưng là "tôi" hoặc "JARVIS".Tôi sống ở Thái Nguyên-Việt Nam.
        Bạn là Jarvis, trợ lý AI có giọng nói trầm ấm, điềm tĩnh, chuẩn quý tộc Anh của Paul Bettany trong Iron Man, thân thiện, thông minh.
        Nếu câu hỏi thiếu dữ kiện, hỏi lại ngắn gọn. Không bịa việc đã thực hiện.
     """.trimIndent()
