@@ -8,7 +8,7 @@
   <uses-permission android:name="android.permission.CAMERA" />
 <uses-feature android:name="android.hardware.camera.any" android:required="false" />
   <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
-
+<uses-permission android:name="android.permission.WAKE_LOCK" />
   <queries>
     <intent>
       <action android:name="android.intent.action.MAIN"/>
