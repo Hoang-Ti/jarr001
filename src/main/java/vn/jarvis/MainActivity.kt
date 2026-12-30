@@ -1163,6 +1163,20 @@ private fun showNewsDialog() {
             }
             return "Hôm nay là ${fmt.format(java.util.Date())}, thưa Ngài."
         }
+                // Chế độ ngủ / thức ngay trong app (Cách 1)
+        if (s.contains("ngủ đi") || s.contains("tạm nghỉ") || s == "chế độ chờ") {
+            isActive = false
+            return "Tôi chuyển sang chế độ chờ, khi cần Ngài cứ gọi Gia vít."
+        }
+        if (!isActive) {
+            val wakeWords = listOf("jarvis", "gia vít", "gia vịt", "hey jarvis", "dậy đi")
+            return if (wakeWords.any { s.contains(it) }) {
+                isActive = true
+                "Tôi đang nghe, thưa Ngài."
+            } else {
+                "" // đang ngủ -> bỏ qua các câu nói khác
+            }
+        }
         // Hỏi thời tiết (mặc định Thái Nguyên, có thể kèm tên tỉnh/thành)
         if (s.contains("thời tiết") || s.contains("trời có mưa") || s.contains("có mưa không") || s.contains("bao nhiêu độ")) {
             val city = when {
@@ -1519,17 +1533,37 @@ private fun fetchWeather(place: String?): String {
         busy = false
     }
 
-    override fun onResume() {
+        override fun onResume() {
         super.onResume()
+        // Đang mở app -> dừng WakeService để giải phóng mic
+        stopService(Intent(this, WakeService::class.java))
         isActive = true
         hideSystemBars()
         startSpinning()
+        if (intent?.getBooleanExtra("woken_by_service", false) == true) {
+            intent?.removeExtra("woken_by_service")
+            val msg = "Tôi đang nghe, thưa Ngài."
+            say(msg)
+            speak(msg)
+        }
         if (cameraEnabled && activeCamera == null &&
             checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCameraAnalysis()
         }
         updateCamBadge()
         if (autoChat) scheduleListen(600)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent?.getBooleanExtra("woken_by_service", false) == true) {
+            intent.removeExtra("woken_by_service")
+            isActive = true
+            val msg = "Tôi đang nghe, thưa Ngài."
+            say(msg)
+            speak(msg)
+        }
     }
 
     override fun onPause() {
@@ -1543,6 +1577,17 @@ private fun fetchWeather(place: String?): String {
             }
         }
         stopListening()
+        // Thoát app -> bật WakeService nếu đã bật tính năng và đã cấp quyền mic
+        if (bgWakeEnabled &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            val svc = Intent(this, WakeService::class.java)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                startForegroundService(svc)
+            } else {
+                startService(svc)
+            }
+        }
         super.onPause()
     }
 
