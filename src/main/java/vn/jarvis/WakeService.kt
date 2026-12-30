@@ -13,6 +13,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
@@ -20,13 +21,15 @@ class WakeService : Service() {
 
     @Volatile private var running = false
     private var worker: Thread? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
-    // Ngưỡng lọc 2 tầng (chỉnh nhẹ nếu máy nhạy quá hoặc điếc quá)
-    private val clapThreshold = 11500        // biên độ đỉnh tiếng vỗ tay/búng tay
-    private val minGapMs = 180L              // khoảng cách tối thiểu giữa 2 tiếng vỗ
-    private val maxGapMs = 950L              // khoảng cách tối đa giữa 2 tiếng vỗ
+    private val clapThreshold = 10000        // hạ từ 11500 để bắt búng tay tốt hơn
+    private val minGapMs = 180L
+    private val maxGapMs = 950L
     private var lastClapTime = 0L
     private var lastWakeTime = 0L
+    private val notifId = 1001
+    private val channelId = "jarvis_wake_channel"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -35,21 +38,25 @@ class WakeService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startAsForeground()
+        try {
+            startAsForeground("Vỗ tay 2 cái để đánh thức")
+        } catch (_: Exception) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startListeningLoop()
         return START_STICKY
     }
 
-    private fun startAsForeground() {
-        val channelId = "jarvis_wake_channel"
+    private fun buildNotification(text: String): Notification {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(channelId) == null) {
             val ch = NotificationChannel(
                 channelId,
                 "JARVIS Wake Listener",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Chờ vỗ tay 2 cái để đánh thức JARVIS"
+                description = "Chờ vỗ tay hoặc búng tay 2 cái để đánh thức JARVIS"
                 setShowBadge(false)
             }
             nm.createNotificationChannel(ch)
@@ -69,19 +76,60 @@ class WakeService : Service() {
             Notification.Builder(this)
         }
 
-        val notif = builder
+        return builder
             .setContentTitle("JARVIS đang chờ lệnh")
-            .setContentText("Vỗ tay 2 cái để đánh thức")
+            .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openPi)
             .setOngoing(true)
             .build()
+    }
 
-        startForeground(1001, notif)
+    private fun startAsForeground(text: String) {
+        startForeground(notifId, buildNotification(text))
+    }
+
+    private fun updateNotification(text: String) {
+        try {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(notifId, buildNotification(text))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:wake_lock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld != true) {
+                wakeLock?.acquire(10 * 60 * 1000L)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun safeSleep(ms: Long): Boolean {
+        return try {
+            Thread.sleep(ms)
+            true
+        } catch (_: InterruptedException) {
+            false
+        }
     }
 
     private fun startListeningLoop() {
-        if (running) return
+        if (running && worker?.isAlive == true) return
         running = true
         worker = thread(name = "JarvisWakeThread") {
             val sampleRate = 16000
@@ -90,65 +138,146 @@ class WakeService : Service() {
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
-            if (minBuf <= 0) return@thread
+            if (minBuf <= 0) {
+                updateNotification("Lỗi cấu hình micro")
+                running = false
+                return@thread
+            }
             val buf = ShortArray(minBuf / 2)
 
-            var recorder: AudioRecord? = null
-            try {
-                recorder = AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf
-                )
-                if (recorder.state != AudioRecord.STATE_INITIALIZED) return@thread
-                recorder.startRecording()
+            // Chờ SpeechRecognizer ở MainActivity nhả hẳn micro
+            if (!safeSleep(500L)) {
+                running = false
+                return@thread
+            }
 
-                while (running) {
-                    val read = recorder.read(buf, 0, buf.size)
-                    if (read <= 0) continue
+            var lastLockRenew = 0L
 
-                    // Tầng 1: chỉ tính đỉnh biên độ (RMS nhẹ), bỏ qua khi phòng yên tĩnh
-                    var peak = 0
-                    for (i in 0 until read) {
-                        val v = abs(buf[i].toInt())
-                        if (v > peak) peak = v
+            while (running) {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    updateNotification("Thiếu quyền micro")
+                    stopSelf()
+                    break
+                }
+
+                acquireWakeLock()
+                lastLockRenew = System.currentTimeMillis()
+
+                var recorder: AudioRecord? = null
+                var wokeUp = false
+
+                try {
+                    recorder = AudioRecord(
+                        MediaRecorder.AudioSource.MIC,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf * 2
+                    )
+                    if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                        updateNotification("Micro đang bận, tự thử lại...")
+                        if (!safeSleep(2000L)) break
+                        continue
                     }
 
-                    // Tầng 2: kiểm tra nhịp 2 tiếng vỗ tay liên tiếp
-                    if (peak >= clapThreshold) {
-                        val now = System.currentTimeMillis()
-                        val gap = now - lastClapTime
-                        if (gap in minGapMs..maxGapMs && now - lastWakeTime > 4000L) {
-                            lastWakeTime = now
-                            lastClapTime = 0L
-                            wakeMainActivity()
-                            break
-                        } else if (gap > maxGapMs) {
-                            lastClapTime = now
+                    recorder.startRecording()
+                    if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                        updateNotification("Chưa ghi được âm, tự thử lại...")
+                        if (!safeSleep(2000L)) break
+                        continue
+                    }
+
+                    updateNotification("Vỗ tay 2 cái để đánh thức")
+                    var readErrors = 0
+
+                    while (running) {
+                        val nowLoop = System.currentTimeMillis()
+                        if (nowLoop - lastLockRenew > 5 * 60 * 1000L) {
+                            acquireWakeLock()
+                            lastLockRenew = nowLoop
+                        }
+
+                        val read = recorder.read(buf, 0, buf.size)
+                        if (read < 0) {
+                            readErrors++
+                            if (readErrors >= 5) {
+                                updateNotification("Micro bị ngắt, đang khởi động lại...")
+                                break
+                            }
+                            if (!safeSleep(100L)) break
+                            continue
+                        }
+                        if (read == 0) {
+                            if (!safeSleep(30L)) break
+                            continue
+                        }
+                        readErrors = 0
+
+                        var peak = 0
+                        for (i in 0 until read) {
+                            val v = abs(buf[i].toInt())
+                            if (v > peak) peak = v
+                        }
+
+                        if (peak >= clapThreshold) {
+                            val now = System.currentTimeMillis()
+                            val gap = now - lastClapTime
+                            if (gap in minGapMs..maxGapMs && now - lastWakeTime > 4000L) {
+                                lastWakeTime = now
+                                lastClapTime = 0L
+                                wokeUp = true
+                                break
+                            } else if (gap > maxGapMs) {
+                                lastClapTime = now
+                            }
                         }
                     }
-                }
-            } catch (_: Exception) {
-            } finally {
-                running = false
-                try {
-                    recorder?.stop()
-                    recorder?.release()
                 } catch (_: Exception) {
+                    updateNotification("Lỗi nghe nền, tự thử lại...")
+                    if (!safeSleep(2000L)) break
+                } finally {
+                    try {
+                        if (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            recorder?.stop()
+                        }
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        recorder?.release()
+                    } catch (_: Exception) {
+                    }
+                }
+
+                if (wokeUp && running) {
+                    // Nhả micro rồi mới gọi MainActivity, KHÔNG tự stopSelf() ngay
+                    wakeMainActivity()
+                    // Nếu MainActivity mở lên -> onResume() sẽ gọi stopService() tắt dịch vụ.
+                    // Nếu bị hệ thống chặn -> sau 2.5s tự quay lại nghe tiếp.
+                    if (!safeSleep(2500L)) break
+                } else if (running) {
+                    if (!safeSleep(1500L)) break
                 }
             }
+
+            running = false
+            releaseWakeLock()
         }
     }
 
     private fun wakeMainActivity() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra("woken_by_service", true)
+        try {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+                putExtra("woken_by_service", true)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            updateNotification("Không mở được màn hình, đang chờ thử lại...")
         }
-        startActivity(intent)
-        stopSelf()
     }
 
     override fun onDestroy() {
@@ -157,6 +286,8 @@ class WakeService : Service() {
             worker?.interrupt()
         } catch (_: Exception) {
         }
+        worker = null
+        releaseWakeLock()
         super.onDestroy()
     }
 }
