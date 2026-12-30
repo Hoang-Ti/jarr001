@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var listening = false
     private var autoChat = true
     private var isActive = true
+    private var bgWakeEnabled = true
 
     // Quản lý CameraX theo yêu cầu (on-demand)
     private var cameraProvider: ProcessCameraProvider? = null
@@ -148,7 +149,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemBars()
-
+     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+         setShowWhenLocked(true)
+         setTurnScreenOn(true)
+     }
         val d = resources.displayMetrics.density
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
