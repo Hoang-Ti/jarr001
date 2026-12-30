@@ -1554,10 +1554,10 @@ private fun fetchWeather(place: String?): String {
         if (autoChat) scheduleListen(600)
     }
 
-    override fun onNewIntent(intent: Intent?) {
+        override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent?.getBooleanExtra("woken_by_service", false) == true) {
+        if (intent.getBooleanExtra("woken_by_service", false)) {
             intent.removeExtra("woken_by_service")
             isActive = true
             val msg = "Tôi đang nghe, thưa Ngài."
