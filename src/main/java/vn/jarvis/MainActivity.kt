@@ -678,7 +678,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             "3. Giao diện lõi: $verText",
             "4. Màu sắc giao diện (7 màu)",
             "5. Bản tin JARVIS (6 giờ/lần)",
-            "6. Căn chỉnh viền lõi ($verText)"
+            "6. Căn chỉnh viền lõi ($verText)",
+            "7. Lịch làm việc / Lịch học"
         )
         AlertDialog.Builder(this)
             .setTitle("Cài đặt JARVIS")
@@ -690,6 +691,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     3 -> showColorDialog()
                     4 -> showNewsDialog()
                     5 -> showAlignDialog()
+                    6 -> showScheduleDialog()
                 }
             }
             .setNegativeButton("Đóng") { _, _ -> if (autoChat) scheduleListen(500) }
@@ -1150,6 +1152,70 @@ private fun showNewsDialog() {
 
     private fun command(q: String): String? {
         val s = q.lowercase().trim().trimEnd('.', '!', '?')
+        // --- BÁO THỨC: XEM DANH SÁCH / KIỂM TRA / ĐẶT MỚI ---
+        // 1. Mở app Đồng hồ xem toàn bộ danh sách báo thức
+        if (s.contains("xem báo thức") || s.contains("danh sách báo thức") ||
+            s.contains("mở báo thức") || s.contains("tất cả báo thức")
+        ) {
+            return try {
+                startActivity(Intent(AlarmClock.ACTION_SHOW_ALARMS))
+                "Tôi đã mở danh sách báo thức cho Ngài."
+            } catch (_: Exception) {
+                "Không mở được ứng dụng Đồng hồ trên máy này."
+            }
+        }
+
+        // 2. Kiểm tra có báo thức nào đang bật không & đọc báo thức gần nhất
+        val isCheckAlarm = s.contains("có báo thức") || s.contains("báo thức chưa") ||
+            (s.contains("báo thức") && (
+                s.contains("kiểm tra") || s.contains("có chưa") || s.contains("đặt chưa") ||
+                s.contains("bật chưa") || s.contains("mấy giờ") || s.contains("nào") ||
+                s.contains("gần nhất") || s.contains("tiếp theo") || s.contains("đang bật")
+            ))
+        if (isCheckAlarm) {
+            val am = getSystemService(AlarmManager::class.java)
+            val next = am?.nextAlarmClock
+                ?: return "Hiện tại không có báo thức nào đang bật, thưa Ngài."
+            val fmt = java.text.SimpleDateFormat("HH 'giờ' mm 'phút', EEEE 'ngày' dd 'tháng' MM", Locale("vi", "VN")).apply {
+                timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+            }
+            return "Báo thức gần nhất đang bật vào ${fmt.format(Date(next.triggerTime))}, thưa Ngài."
+        }
+
+        // 3. Đặt báo thức (hỗ trợ giờ/phút/"rưỡi", sáng/trưa/chiều/tối/đêm và nhãn)
+        Regex("(?:đặt|hẹn|tạo)?\\s*báo thức\\s*(?:lúc|vào lúc|vào)?\\s*(\\d{1,2})\\s*(?:giờ|:|h)\\s*(\\d{1,2}|rưỡi)?\\s*(?:phút)?\\s*(sáng|trưa|chiều|tối|đêm)?(?:\\s+(?:tên|nhãn|nội dung|để|nhắc|là)\\s+(.+))?")
+            .find(s)?.let {
+                var h = it.groupValues[1].toInt()
+                val rawMin = it.groupValues[2]
+                val m = if (rawMin == "rưỡi") 30 else rawMin.toIntOrNull() ?: 0
+                val period = it.groupValues[3]
+                val label = it.groupValues[4].trim()
+
+                when (period) {
+                    "chiều", "tối" -> if (h in 1..11) h += 12
+                    "trưa" -> if (h in 1..10) h += 12
+                    "đêm" -> if (h == 12) h = 0 else if (h in 6..11) h += 12
+                    "sáng" -> if (h == 12) h = 0
+                }
+                if (h !in 0..23 || m !in 0..59) return "Giờ hoặc phút không hợp lệ, thưa Ngài."
+
+                val intent = Intent(AlarmClock.ACTION_SET_ALARM)
+                    .putExtra(AlarmClock.EXTRA_HOUR, h)
+                    .putExtra(AlarmClock.EXTRA_MINUTES, m)
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                if (label.isNotEmpty()) intent.putExtra(AlarmClock.EXTRA_MESSAGE, label)
+
+                return try {
+                    startActivity(intent)
+                    val timeStr = if (m == 0) "$h giờ" else "$h giờ $m phút"
+                    "Đã gửi yêu cầu đặt báo thức lúc $timeStr${if (label.isNotEmpty()) " nhắc $label" else ""}."
+                } catch (_: Exception) {
+                    "Không đặt được báo thức vì không tìm thấy ứng dụng Đồng hồ phù hợp."
+                }
+            }
+        if (s == "đặt báo thức" || s == "hẹn báo thức") {
+            return "Ngài muốn đặt báo thức lúc mấy giờ?"
+        }
         // Hỏi giờ / ngày / thứ trực tiếp từ đồng hồ máy (không gửi sang Groq)
         if (s.contains("mấy giờ") || s.contains("bây giờ là") || s.contains("giờ hiện tại")) {
             val fmt = java.text.SimpleDateFormat("HH 'giờ' mm 'phút'", java.util.Locale("vi", "VN")).apply {
@@ -1162,6 +1228,39 @@ private fun showNewsDialog() {
                 timeZone = java.util.TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
             }
             return "Hôm nay là ${fmt.format(java.util.Date())}, thưa Ngài."
+        }
+        // --- GHI CHÚ LỊCH LÀM VIỆC / LỊCH HỌC ---
+        if (s == "mở lịch" || s == "quản lý lịch" || s == "sửa lịch" ||
+            s == "chỉnh sửa lịch" || s == "mở lịch học" || s == "mở lịch làm việc"
+        ) {
+            showScheduleDialog()
+            return "Tôi đã mở sổ lịch làm việc cho Ngài."
+        }
+
+        if (s.contains("xóa hết lịch") || s.contains("xóa toàn bộ lịch")) {
+            return "Để tránh xóa nhầm, Ngài vào Cài đặt mục 7 để xóa từng mục hoặc xóa hết nhé."
+        }
+        if (s.startsWith("xóa lịch ") || s.startsWith("xóa ghi chú ")) {
+            val kw = s.removePrefix("xóa lịch ").removePrefix("xóa ghi chú ")
+                .removePrefix("học ").removePrefix("làm việc ").trim()
+            return deleteScheduleByKeyword(kw)
+        }
+
+        val isAddSchedule = listOf(
+            "thêm lịch", "lưu lịch", "ghi chú lịch", "note lịch",
+            "thêm ghi chú", "note lại", "ghi lại lịch", "tạo lịch", "ghi chú "
+        ).any { s.startsWith(it) }
+        if (isAddSchedule) {
+            return parseAndAddSchedule(s)
+        }
+
+        val hasScheduleWord = s.contains("lịch học") || s.contains("lịch làm việc") ||
+            s.contains("thời khóa biểu") || s.contains("có lịch") || s.contains("lịch hôm") ||
+            s.contains("lịch ngày") || s.contains("lịch mai") || s.contains("lịch thứ") ||
+            s.contains("lịch chủ nhật") || s.contains("lịch tuần") || s.contains("xem lịch") ||
+            s.contains("xem ghi chú") || s.contains("có ghi chú")
+        if (hasScheduleWord) {
+            return handleReadSchedule(s)
         }
                 // Chế độ ngủ / thức ngay trong app (Cách 1)
         if (s.contains("ngủ đi") || s.contains("tạm nghỉ") || s == "chế độ chờ") {
@@ -1316,12 +1415,7 @@ private fun showNewsDialog() {
                 return if (cameraLens == CameraSelector.LENS_FACING_FRONT) "Đã chuyển sang camera trước." else "Đã chuyển sang camera sau."
             }
         }
-        Regex("^đặt báo thức (?:lúc )?(\\d{1,2})(?: ?giờ|:|h) ?(\\d{1,2})?(?: phút)?$").find(s)?.let {
-            val h = it.groupValues[1].toInt(); val m = it.groupValues[2].toIntOrNull() ?: 0
-            if (h > 23 || m > 59) return "Giờ không hợp lệ."
-            startActivity(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, h).putExtra(AlarmClock.EXTRA_MINUTES, m))
-            return "Đang đặt báo thức lúc $h giờ $m phút."
-        }
+       
         if (s.startsWith("mở ")) {
             val name = s.removePrefix("mở ").removePrefix("ứng dụng ").trim()
             val apps = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
@@ -1381,9 +1475,11 @@ private fun showNewsDialog() {
         val nowStr = java.text.SimpleDateFormat("HH:mm, EEEE dd/MM/yyyy", java.util.Locale("vi", "VN")).apply {
             timeZone = java.util.TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
         }.format(java.util.Date())
+        val sched = buildSchedulePromptBlock()
         val sysPrompt = "Bạn là JARVIS, trợ lý giọng nói có thể nhìn qua camera. Luôn trả lời bằng tiếng Việt, ngắn gọn, tự nhiên, không dùng markdown hay emoji." +
             "\nThời gian hiện tại ở Thái Nguyên, Việt Nam: $nowStr." +
-            if (mem.isNotEmpty()) "\nBộ nhớ cố định về người dùng (luôn tuân theo): $mem" else ""
+            (if (mem.isNotEmpty()) "\nBộ nhớ cố định về người dùng (luôn tuân theo): $mem" else "") +
+            (if (sched.isNotEmpty()) "\nLịch làm việc và lịch học đã lưu của người dùng:\n$sched" else "")
 
         val useVision = !frameB64.isNullOrEmpty()
         val targetModel = if (useVision) cfg("vision_model") else cfg("model")
@@ -1529,6 +1625,499 @@ private fun fetchWeather(place: String?): String {
         } catch (_: Exception) {
             "Không kết nối được máy chủ thời tiết, Ngài kiểm tra mạng giúp tôi nhé."
         }
+    }
+// --- HỆ THỐNG LỊCH LÀM VIỆC / LỊCH HỌC (OFFLINE) ---
+    private fun vnCalendar(): Calendar =
+        Calendar.getInstance(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"))
+
+    private fun dateKey(cal: Calendar): String =
+        java.text.SimpleDateFormat("dd/MM/yyyy", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        }.format(cal.time)
+
+    private fun weekdayCode(cal: Calendar): String = when (cal.get(Calendar.DAY_OF_WEEK)) {
+        Calendar.MONDAY -> "T2"
+        Calendar.TUESDAY -> "T3"
+        Calendar.WEDNESDAY -> "T4"
+        Calendar.THURSDAY -> "T5"
+        Calendar.FRIDAY -> "T6"
+        Calendar.SATURDAY -> "T7"
+        else -> "CN"
+    }
+
+    private fun scopeLabel(scope: String): String = when (scope) {
+        "T2" -> "Thứ 2"
+        "T3" -> "Thứ 3"
+        "T4" -> "Thứ 4"
+        "T5" -> "Thứ 5"
+        "T6" -> "Thứ 6"
+        "T7" -> "Thứ 7"
+        "CN" -> "Chủ nhật"
+        "HÀNG NGÀY" -> "Hàng ngày"
+        "CHUNG" -> "Ghi chú chung"
+        else -> "Ngày $scope"
+    }
+
+    private fun scopeOrder(scope: String): Int = when (scope) {
+        "HÀNG NGÀY" -> 0
+        "T2" -> 1; "T3" -> 2; "T4" -> 3; "T5" -> 4; "T6" -> 5; "T7" -> 6; "CN" -> 7
+        "CHUNG" -> 9
+        else -> 8
+    }
+
+    private fun dateSortKey(scope: String): String {
+        val p = scope.split("/")
+        return if (p.size == 3) "${p[2]}${p[1].padStart(2, '0')}${p[0].padStart(2, '0')}" else scope
+    }
+
+    private fun loadSchedule(): MutableList<JSONObject> {
+        return try {
+            val raw = prefs.getString("schedule_items", null) ?: return mutableListOf()
+            val arr = JSONArray(raw)
+            val list = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) list.add(arr.getJSONObject(i))
+            list
+        } catch (_: Exception) {
+            mutableListOf()
+        }
+    }
+
+    private fun saveSchedule(items: List<JSONObject>) {
+        val arr = JSONArray()
+        items.forEach { arr.put(it) }
+        prefs.edit().putString("schedule_items", arr.toString()).apply()
+    }
+
+    private fun sortSchedule(items: List<JSONObject>): List<JSONObject> =
+        items.sortedWith(
+            compareBy(
+                { scopeOrder(it.optString("scope")) },
+                { dateSortKey(it.optString("scope")) },
+                { it.optString("time").ifEmpty { "99:99" } }
+            )
+        )
+
+    private fun normalizeScopeToken(raw: String): String? {
+        val t = raw.trim().lowercase()
+        return when (t) {
+            "t2", "thứ 2", "thứ hai", "thu 2" -> "T2"
+            "t3", "thứ 3", "thứ ba", "thu 3" -> "T3"
+            "t4", "thứ 4", "thứ tư", "thứ bốn", "thu 4" -> "T4"
+            "t5", "thứ 5", "thứ năm", "thu 5" -> "T5"
+            "t6", "thứ 6", "thứ sáu", "thu 6" -> "T6"
+            "t7", "thứ 7", "thứ bảy", "thu 7" -> "T7"
+            "cn", "chủ nhật", "chu nhat" -> "CN"
+            "hàng ngày", "mỗi ngày", "hang ngay", "daily" -> "HÀNG NGÀY"
+            "chung", "note", "ghi chú" -> "CHUNG"
+            else -> {
+                val m = Regex("^(\\d{1,2})[/-](\\d{1,2})(?:[/-](\\d{4}))?$").find(t) ?: return null
+                val d = m.groupValues[1].toInt()
+                val mo = m.groupValues[2].toInt()
+                if (d !in 1..31 || mo !in 1..12) return null
+                val now = vnCalendar()
+                val curYear = now.get(Calendar.YEAR)
+                val curMD = (now.get(Calendar.MONTH) + 1) * 100 + now.get(Calendar.DAY_OF_MONTH)
+                val y = m.groupValues[3].toIntOrNull() ?: if (mo * 100 + d < curMD) curYear + 1 else curYear
+                String.format(Locale.US, "%02d/%02d/%04d", d, mo, y)
+            }
+        }
+    }
+
+    private fun addScheduleEntry(scope: String, time: String, title: String) {
+        val list = loadSchedule()
+        list.add(
+            JSONObject()
+                .put("id", System.currentTimeMillis() + (0..999).random())
+                .put("scope", scope)
+                .put("time", time.trim())
+                .put("title", title.trim())
+        )
+        saveSchedule(list)
+    }
+
+    private fun parseAndAddSchedule(s: String): String {
+        val prefixes = listOf(
+            "thêm lịch làm việc", "thêm lịch học", "thêm ghi chú lịch",
+            "ghi chú lịch làm việc", "ghi chú lịch học", "ghi chú lịch",
+            "lưu lịch làm việc", "lưu lịch học", "lưu lịch",
+            "note lịch làm việc", "note lịch học", "note lịch",
+            "ghi lại lịch làm việc", "ghi lại lịch học", "ghi lại lịch",
+            "tạo lịch làm việc", "tạo lịch học", "tạo lịch",
+            "thêm lịch", "thêm ghi chú", "ghi chú", "note lại"
+        )
+        var rest = s.trim()
+        for (p in prefixes) {
+            if (rest.startsWith(p)) {
+                rest = rest.removePrefix(p).trim()
+                break
+            }
+        }
+
+        var scope: String? = null
+
+        // 1. Hàng ngày
+        val dailyMatch = Regex("(hàng ngày|mỗi ngày|ngày nào cũng)").find(rest)
+        if (dailyMatch != null) {
+            scope = "HÀNG NGÀY"
+            rest = rest.removeRange(dailyMatch.range)
+        }
+
+        // 2. Ngày kia / ngày mai / hôm nay
+        if (scope == null) {
+            val relMatch = Regex("(^|\\s)(ngày kia|ngày mốt|ngày mai|hôm nay|mai)(?=\\s|$|[,.:])").find(rest)
+            if (relMatch != null) {
+                val word = relMatch.groupValues[2]
+                val cal = vnCalendar()
+                when (word) {
+                    "ngày mai", "mai" -> cal.add(Calendar.DAY_OF_YEAR, 1)
+                    "ngày kia", "ngày mốt" -> cal.add(Calendar.DAY_OF_YEAR, 2)
+                }
+                scope = dateKey(cal)
+                rest = rest.removeRange(relMatch.range)
+            }
+        }
+
+        // 3. Ngày cụ thể (VD: ngày 5 tháng 1, 05/01/2027)
+        if (scope == null) {
+            val dateMatch = Regex("(?:ngày\\s*)?(\\d{1,2})\\s*(?:tháng|/|-)+\\s*(\\d{1,2})(?:\\s*(?:năm|/|-)+\\s*(\\d{4}))?(?!\\d)").find(rest)
+            if (dateMatch != null) {
+                val d = dateMatch.groupValues[1].toInt()
+                val mo = dateMatch.groupValues[2].toInt()
+                if (d in 1..31 && mo in 1..12) {
+                    val now = vnCalendar()
+                    val curYear = now.get(Calendar.YEAR)
+                    val curMD = (now.get(Calendar.MONTH) + 1) * 100 + now.get(Calendar.DAY_OF_MONTH)
+                    val y = dateMatch.groupValues[3].toIntOrNull() ?: if (mo * 100 + d < curMD) curYear + 1 else curYear
+                    scope = String.format(Locale.US, "%02d/%02d/%04d", d, mo, y)
+                    rest = rest.removeRange(dateMatch.range)
+                }
+            }
+        }
+
+        // 4. Thứ trong tuần (lặp lại cho lịch học cố định)
+        if (scope == null) {
+            val wdMatch = Regex("thứ\\s*(hai|ba|tư|bốn|năm|sáu|bảy|[2-7])(?!\\d)").find(rest)
+            val cnMatch = Regex("(chủ nhật|(^|\\s)cn(?=\\s|$))").find(rest)
+            when {
+                wdMatch != null -> {
+                    scope = when (wdMatch.groupValues[1]) {
+                        "hai", "2" -> "T2"
+                        "ba", "3" -> "T3"
+                        "tư", "bốn", "4" -> "T4"
+                        "năm", "5" -> "T5"
+                        "sáu", "6" -> "T6"
+                        "bảy", "7" -> "T7"
+                        else -> "T2"
+                    }
+                    rest = rest.removeRange(wdMatch.range)
+                }
+                cnMatch != null -> {
+                    scope = "CN"
+                    rest = rest.removeRange(cnMatch.range)
+                }
+            }
+        }
+
+        // 5. Tách giờ (VD: 7 giờ 30, 14h, 7:30 tối)
+        var timeStr = ""
+        val timeMatch = Regex("(?:vào\\s*)?(?:lúc\\s*)?(\\d{1,2})\\s*(?:giờ|:|h)\\s*(\\d{1,2}|rưỡi)?\\s*(?:phút)?\\s*(sáng|trưa|chiều|tối|đêm)?(?!\\d)").find(rest)
+        if (timeMatch != null) {
+            var h = timeMatch.groupValues[1].toInt()
+            val rawMin = timeMatch.groupValues[2]
+            val m = if (rawMin == "rưỡi") 30 else rawMin.toIntOrNull() ?: 0
+            when (timeMatch.groupValues[3]) {
+                "chiều", "tối" -> if (h in 1..11) h += 12
+                "trưa" -> if (h in 1..10) h += 12
+                "đêm" -> if (h == 12) h = 0 else if (h in 6..11) h += 12
+                "sáng" -> if (h == 12) h = 0
+            }
+            if (h in 0..23 && m in 0..59) {
+                timeStr = String.format(Locale.US, "%02d:%02d", h, m)
+                rest = rest.removeRange(timeMatch.range)
+            }
+        }
+
+        val finalScope = scope ?: if (timeStr.isNotEmpty()) dateKey(vnCalendar()) else "CHUNG"
+        val title = rest
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trim(',', '.', ':', '-', ';')
+            .replace(Regex("^(vào|lúc|có|là|nội dung)\\s+"), "")
+            .replace(Regex("\\s+(vào|lúc)$"), "")
+            .trim()
+
+        if (title.isEmpty()) {
+            return "Ngài chưa nói nội dung lịch. Ví dụ: thêm lịch thứ 2 7 giờ 30 học mạch điện."
+        }
+        addScheduleEntry(finalScope, timeStr, title)
+        val tPart = if (timeStr.isNotEmpty()) " lúc $timeStr" else ""
+        return "Đã lưu lịch ${scopeLabel(finalScope)}$tPart: $title."
+    }
+
+    private fun handleReadSchedule(s: String): String {
+        val all = sortSchedule(loadSchedule())
+        if (all.isEmpty()) {
+            return "Hiện Ngài chưa lưu lịch làm việc hay lịch học nào. Nói thêm lịch để lưu, hoặc mở Cài đặt mục 7."
+        }
+
+        // Hôm nay / ngày mai / ngày kia
+        if (s.contains("hôm nay") || s.contains("ngày mai") || s.contains("mai ") || s.endsWith(" mai") || s.contains("ngày kia")) {
+            val cal = vnCalendar()
+            val label = when {
+                s.contains("ngày kia") -> { cal.add(Calendar.DAY_OF_YEAR, 2); "ngày kia (${dateKey(cal)})" }
+                s.contains("ngày mai") || s.contains("mai") -> { cal.add(Calendar.DAY_OF_YEAR, 1); "ngày mai (${dateKey(cal)})" }
+                else -> "hôm nay (${dateKey(cal)})"
+            }
+            val dKey = dateKey(cal)
+            val wd = weekdayCode(cal)
+            val hits = all.filter {
+                val sc = it.optString("scope")
+                sc == dKey || sc == wd || sc == "HÀNG NGÀY"
+            }
+            if (hits.isEmpty()) return "Lịch $label hiện đang trống, thưa Ngài."
+            val text = hits.joinToString("; ") {
+                val tm = it.optString("time")
+                (if (tm.isNotEmpty()) "$tm " else "") + it.optString("title")
+            }
+            return "Lịch $label gồm ${hits.size} mục: $text."
+        }
+
+        // Theo thứ cụ thể
+        val wdMatch = Regex("thứ\\s*(hai|ba|tư|bốn|năm|sáu|bảy|[2-7])(?!\\d)").find(s)
+        val isCn = s.contains("chủ nhật")
+        if (wdMatch != null || isCn) {
+            val wd = if (isCn) "CN" else when (wdMatch!!.groupValues[1]) {
+                "hai", "2" -> "T2"; "ba", "3" -> "T3"; "tư", "bốn", "4" -> "T4"
+                "năm", "5" -> "T5"; "sáu", "6" -> "T6"; "bảy", "7" -> "T7"; else -> "T2"
+            }
+            val hits = all.filter {
+                val sc = it.optString("scope")
+                sc == wd || sc == "HÀNG NGÀY"
+            }
+            if (hits.isEmpty()) return "Hiện chưa có lịch nào vào ${scopeLabel(wd)}, thưa Ngài."
+            val text = hits.joinToString("; ") {
+                val tm = it.optString("time")
+                (if (tm.isNotEmpty()) "$tm " else "") + it.optString("title")
+            }
+            return "Lịch ${scopeLabel(wd)} gồm ${hits.size} mục: $text."
+        }
+
+        // Theo ngày cụ thể (VD: lịch ngày 5 tháng 1)
+        val dateMatch = Regex("(?:ngày\\s*)?(\\d{1,2})\\s*(?:tháng|/|-)+\\s*(\\d{1,2})(?:\\s*(?:năm|/|-)+\\s*(\\d{4}))?(?!\\d)").find(s)
+        if (dateMatch != null) {
+            val d = dateMatch.groupValues[1].toInt()
+            val mo = dateMatch.groupValues[2].toInt()
+            if (d in 1..31 && mo in 1..12) {
+                val now = vnCalendar()
+                val curYear = now.get(Calendar.YEAR)
+                val curMD = (now.get(Calendar.MONTH) + 1) * 100 + now.get(Calendar.DAY_OF_MONTH)
+                val y = dateMatch.groupValues[3].toIntOrNull() ?: if (mo * 100 + d < curMD) curYear + 1 else curYear
+                val cal = vnCalendar().apply { set(y, mo - 1, d) }
+                val dKey = dateKey(cal)
+                val wd = weekdayCode(cal)
+                val hits = all.filter {
+                    val sc = it.optString("scope")
+                    sc == dKey || sc == wd || sc == "HÀNG NGÀY"
+                }
+                if (hits.isEmpty()) return "Ngày $dKey hiện chưa có lịch nào, thưa Ngài."
+                val text = hits.joinToString("; ") {
+                    val tm = it.optString("time")
+                    (if (tm.isNotEmpty()) "$tm " else "") + it.optString("title")
+                }
+                return "Lịch ngày $dKey gồm ${hits.size} mục: $text."
+            }
+        }
+
+        // Mặc định: lịch tuần hoặc tổng hợp (đọc tối đa 10 mục cho gọn TTS)
+        val shown = all.take(10)
+        val text = shown.joinToString("; ") {
+            val tm = it.optString("time")
+            "${scopeLabel(it.optString("scope"))}${if (tm.isNotEmpty()) " $tm" else ""}: ${it.optString("title")}"
+        }
+        val extra = if (all.size > 10) " Và còn ${all.size - 10} mục nữa trong Cài đặt mục 7." else ""
+        return "Ngài đang lưu ${all.size} mục lịch: $text.$extra"
+    }
+
+    private fun deleteScheduleByKeyword(kw: String): String {
+        if (kw.isEmpty()) return "Ngài chưa nói tên lịch cần xóa."
+        val list = loadSchedule()
+        val matches = list.filter { it.optString("title").lowercase().contains(kw) }
+        return when {
+            matches.isEmpty() -> "Không tìm thấy mục lịch nào chứa \"$kw\"."
+            matches.size > 1 -> "Có ${matches.size} mục khớp với \"$kw\". Ngài mở Cài đặt mục 7 để chọn xóa đúng mục nhé."
+            else -> {
+                val targetId = matches[0].optLong("id")
+                val removedTitle = matches[0].optString("title")
+                saveSchedule(list.filter { it.optLong("id") != targetId })
+                "Đã xóa mục lịch: $removedTitle."
+            }
+        }
+    }
+
+    private fun buildSchedulePromptBlock(): String {
+        val all = sortSchedule(loadSchedule()).take(40)
+        if (all.isEmpty()) return ""
+        return all.joinToString("\n") {
+            val sc = scopeLabel(it.optString("scope"))
+            val tm = it.optString("time")
+            "- $sc${if (tm.isNotEmpty()) " | $tm" else ""} | ${it.optString("title")}"
+        }
+    }
+
+    private fun showScheduleDialog() {
+        val list = sortSchedule(loadSchedule())
+        val labels = list.map {
+            val sc = scopeLabel(it.optString("scope"))
+            val tm = it.optString("time")
+            "[$sc]${if (tm.isNotEmpty()) " $tm" else ""} — ${it.optString("title")}"
+        }.toTypedArray()
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Lịch làm việc / Lịch học (${list.size})")
+            .setPositiveButton("Thêm mới") { _, _ -> showAddScheduleDialog() }
+            .setNeutralButton("Dán nhanh") { _, _ -> showBulkScheduleDialog() }
+            .setNegativeButton("Đóng") { _, _ -> if (autoChat) scheduleListen(500) }
+            .setOnCancelListener { if (autoChat) scheduleListen(500) }
+
+        if (list.isEmpty()) {
+            builder.setMessage("Chưa có lịch nào.\nBấm \"Thêm mới\", \"Dán nhanh\" hoặc nói:\n\"thêm lịch thứ 2 7 giờ 30 học mạch điện\"")
+        } else {
+            builder.setItems(labels) { _, which ->
+                val target = list[which]
+                AlertDialog.Builder(this)
+                    .setTitle("Xóa mục lịch?")
+                    .setMessage(labels[which])
+                    .setPositiveButton("Xóa") { _, _ ->
+                        val targetId = target.optLong("id")
+                        saveSchedule(loadSchedule().filter { it.optLong("id") != targetId })
+                        say("Đã xóa mục lịch.")
+                        showScheduleDialog()
+                    }
+                    .setNegativeButton("Hủy") { _, _ -> showScheduleDialog() }
+                    .show()
+            }
+        }
+        builder.show()
+    }
+
+    private fun showAddScheduleDialog() {
+        val d = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * d).toInt(), (10 * d).toInt(), (18 * d).toInt(), (6 * d).toInt())
+        }
+        val scopes = arrayOf("T2", "T3", "T4", "T5", "T6", "T7", "CN", "HÀNG NGÀY", "CHUNG", "NGÀY CỤ THỂ")
+        val scopeLabels = arrayOf(
+            "Thứ 2 (lặp)", "Thứ 3 (lặp)", "Thứ 4 (lặp)", "Thứ 5 (lặp)",
+            "Thứ 6 (lặp)", "Thứ 7 (lặp)", "Chủ nhật (lặp)", "Hàng ngày",
+            "Ghi chú chung", "Ngày cụ thể (dd/MM/yyyy)"
+        )
+        val spinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, scopeLabels).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+        }
+        val etDate = EditText(this).apply {
+            hint = "VD: ${dateKey(vnCalendar())}"
+            setText(dateKey(vnCalendar()))
+            setSingleLine()
+            visibility = View.GONE
+        }
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                etDate.visibility = if (scopes[pos] == "NGÀY CỤ THỂ") View.VISIBLE else View.GONE
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        val etTime = EditText(this).apply {
+            hint = "Giờ (VD: 07:30 hoặc 13:00-15:00, để trống cũng được)"
+            setSingleLine()
+        }
+        val etTitle = EditText(this).apply {
+            hint = "Nội dung (VD: Cơ sở lý thuyết mạch điện 2)"
+            minLines = 2
+        }
+        box.addView(TextView(this).apply { text = "Chọn thứ / loại lịch:" })
+        box.addView(spinner)
+        box.addView(etDate)
+        box.addView(TextView(this).apply { text = "Khung giờ:" })
+        box.addView(etTime)
+        box.addView(TextView(this).apply { text = "Nội dung:" })
+        box.addView(etTitle)
+
+        AlertDialog.Builder(this)
+            .setTitle("Thêm lịch mới")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Lưu") { _, _ ->
+                val rawTitle = etTitle.text.toString().trim()
+                if (rawTitle.isEmpty()) {
+                    say("Chưa nhập nội dung lịch.")
+                    showScheduleDialog()
+                    return@setPositiveButton
+                }
+                val chosen = scopes[spinner.selectedItemPosition]
+                val finalScope = if (chosen == "NGÀY CỤ THỂ") {
+                    normalizeScopeToken(etDate.text.toString()) ?: dateKey(vnCalendar())
+                } else chosen
+                val rawTime = etTime.text.toString().trim()
+                val normTime = Regex("^(\\d):(\\d{2})$").find(rawTime)?.let { "0${it.groupValues[1]}:${it.groupValues[2]}" } ?: rawTime
+                addScheduleEntry(finalScope, normTime, rawTitle)
+                say("Đã lưu lịch ${scopeLabel(finalScope)}.")
+                showScheduleDialog()
+            }
+            .setNegativeButton("Hủy") { _, _ -> showScheduleDialog() }
+            .show()
+    }
+
+    private fun showBulkScheduleDialog() {
+        val d = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * d).toInt(), (10 * d).toInt(), (18 * d).toInt(), (6 * d).toInt())
+        }
+        box.addView(TextView(this).apply {
+            text = "Mỗi dòng theo dạng:\nThứ hoặc Ngày | Giờ | Nội dung\nVí dụ:\nT2 | 07:30 | Mạch điện 2\n31/12/2026 | 14:00 | Họp nhóm"
+        })
+        val edit = EditText(this).apply {
+            hint = "Dán thời khóa biểu vào đây..."
+            minLines = 6
+            gravity = Gravity.TOP or Gravity.START
+        }
+        box.addView(edit)
+
+        AlertDialog.Builder(this)
+            .setTitle("Dán nhanh nhiều lịch")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Nhập") { _, _ ->
+                var added = 0
+                edit.text.toString().lines().forEach { line ->
+                    val parts = line.split("|").map { it.trim() }
+                    if (parts.size >= 2 && parts.last().isNotEmpty()) {
+                        val sc = normalizeScopeToken(parts[0]) ?: "CHUNG"
+                        val tm = if (parts.size >= 3) parts[1] else ""
+                        val tt = if (parts.size >= 3) parts.drop(2).joinToString(" | ") else parts[1]
+                        if (tt.isNotEmpty()) {
+                            addScheduleEntry(sc, tm, tt)
+                            added++
+                        }
+                    }
+                }
+                say("Đã nhập $added mục lịch.")
+                showScheduleDialog()
+            }
+            .setNeutralButton("Xóa tất cả") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Xác nhận xóa hết lịch?")
+                    .setPositiveButton("Xóa hết") { _, _ ->
+                        saveSchedule(emptyList())
+                        say("Đã xóa toàn bộ lịch.")
+                        showScheduleDialog()
+                    }
+                    .setNegativeButton("Hủy") { _, _ -> showScheduleDialog() }
+                    .show()
+            }
+            .setNegativeButton("Hủy") { _, _ -> showScheduleDialog() }
+            .show()
     }
     private fun post(url: String, key: String, body: JSONObject): ByteArray {
         val c = URL(url).openConnection() as HttpURLConnection
