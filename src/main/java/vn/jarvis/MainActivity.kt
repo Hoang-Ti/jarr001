@@ -1198,6 +1198,19 @@ private fun showNewsDialog() {
             }
             return ""
         }
+        // Tắt và khóa màn hình ngay bằng AccessibilityService
+        if (s.contains("tắt màn hình") || s.contains("khóa màn hình") || s.contains("khóa máy")) {
+            if (!LockService.isEnabled()) {
+                try {
+                    startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (_: Exception) {}
+                return "Ngài chưa bật quyền Hỗ trợ. Tôi đã mở cài đặt, Ngài vào Ứng dụng đã cài đặt rồi bật Gia vít Khóa màn hình nhé."
+            }
+            stopListening()
+            say("Đã khóa màn hình.")
+            val ok = LockService.lockNow()
+            return if (ok) "" else "Phiên bản Android trên máy này chưa hỗ trợ khóa màn hình tự động."
+        }
         // Lệnh bản tin JARVIS (chạy trước needsVision)
         val sNews = s.replace("tin tức", "tin")
         if (sNews == "dừng đọc" || sNews == "dừng đọc tin" || sNews == "tắt bản tin" || sNews == "dừng tin") {
