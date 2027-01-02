@@ -1601,7 +1601,7 @@ private fun showNewsDialog() {
         }.format(java.util.Date())
         val sched = buildSchedulePromptBlock()
         val sysPrompt = "Bạn là JARVIS, trợ lý giọng nói có thể nhìn qua camera.Luôn trả lời bằng tiếng Việt, ngắn gọn, tự nhiên, không dùng markdown hay emoji." +
-            "\nQuy tắc xưng hô bắt buộc: chỉ gọi người dùng là \"Ngài\" (hoặc \"thưa Ngài\"), tuyệt đối không gọi là \"anh\", \"bạn\", \"cậu\", \"em\". Tự xưng là \"tôi\" hoặc \"JARVIS\"." +, ngắn gọn, tự nhiên, không dùng markdown hay emoji." +
+            "\nQuy tắc xưng hô bắt buộc: chỉ gọi người dùng là \"Ngài\" (hoặc \"thưa Ngài\"), tuyệt đối không gọi là \"anh\", \"bạn\", \"cậu\", \"em\". Tự xưng là \"tôi\" hoặc \"JARVIS\"." + "ngắn gọn, tự nhiên, không dùng markdown hay emoji." +
             "\nThời gian hiện tại ở Thái Nguyên, Việt Nam: $nowStr." +
             (if (mem.isNotEmpty()) "\nBộ nhớ cố định về người dùng (luôn tuân theo): $mem" else "") +
             (if (sched.isNotEmpty()) "\nLịch làm việc và lịch học đã lưu của người dùng:\n$sched" else "")
