@@ -27,12 +27,9 @@ class WakeService : Service() {
     private val clapThreshold = 18000        // tăng từ 10000 để giảm độ nhạy (tối đa 32767)
     private val minGapMs = 180L
     private val maxGapMs = 950L
-    @Volatile private var lastClapTime = 0L
+   @Volatile private var lastClapTime = 0L
     private var lastWakeTime = 0L
     @Volatile private var clapCount = 0
-    private var lastClapTime = 0L
-    private var lastWakeTime = 0L
-    private var clapCount = 0
     @Volatile private var pauseListenUntil = 0L
     @Volatile private var musicGuard = false
     private val notifId = 1001
