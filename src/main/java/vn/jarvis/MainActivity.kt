@@ -194,17 +194,22 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
        // 1. LOGO ARC REACTOR (v1 xoay nguyên khối / v2 viền xoay, tam giác đứng yên)
-        reactorContainer = FrameLayout(this).apply {
+       reactorContainer = FrameLayout(this).apply {
             setOnClickListener {
                 if (speaking) {
                     stopVoice()
-                    if (autoChat) scheduleListen(400)
+                    if (autoChat) {
+                        resetIdleTimer()
+                        scheduleListen(400)
+                    }
                 } else if (listening) {
                     autoChat = false
+                    cancelIdleTimer()
                     stopListening()
                     say("Đã tạm dừng nghe. Chạm vào lõi để tiếp tục.")
                 } else {
                     autoChat = true
+                    resetIdleTimer()
                     startSilentListening()
                 }
             }
@@ -1161,6 +1166,7 @@ private fun showNewsDialog() {
                     listening = false
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
                     if (!text.isNullOrEmpty() && !busy) {
+                        resetIdleTimer()
                         ask(text)
                     } else if (isActive && autoChat && !busy) {
                         scheduleListen(600)
@@ -1465,11 +1471,12 @@ private fun showNewsDialog() {
                 return if (cameraLens == CameraSelector.LENS_FACING_FRONT) "Đã chuyển sang camera trước." else "Đã chuyển sang camera sau."
             }
         }
-       // --- MỞ NHẠC ĐÚNG BÀI (TẮT NGHE/ĐỌC, KHÔNG NHẢY LẠI JARVIS) ---
+     // --- MỞ NHẠC ĐÚNG BÀI (ƯU TIÊN CỐC CỐC, KHÔNG NHẢY LẠI JARVIS) ---
         val hasYtWord = s.contains("youtube") || s.contains("you tube") || s.contains("yt music")
         val wantYtMusic = s.contains("youtube music") || s.contains("yt music")
         val wantSpotify = s.contains("spotify")
         val wantYtOfficial = s.contains("youtube gốc")
+        val wantCocCoc = s.contains("cốc cốc") || s.contains("coc coc")
         val isMusicIntent = hasYtWord || wantSpotify ||
             s.startsWith("mở nhạc") || s.startsWith("bật nhạc") || s.startsWith("phát nhạc") ||
             s.startsWith("nghe nhạc") || s.startsWith("tìm nhạc") ||
@@ -1478,8 +1485,8 @@ private fun showNewsDialog() {
 
         if (isMusicIntent) {
             val qMusic = s
-                .replace(Regex("\\s*(?:trên|bằng|ở|trong|vào|qua)\\s*(?:app\\s+)?(?:youtube music|you tube music|yt music|youtube gốc|youtube|you tube|yt|spotify|brave)\\b"), "")
-                .replace(Regex("\\b(?:youtube music|you tube music|yt music|youtube gốc|youtube|you tube|yt|spotify|brave)\\b"), "")
+                .replace(Regex("\\s*(?:trên|bằng|ở|trong|vào|qua)\\s*(?:app\\s+)?(?:youtube music|you tube music|yt music|youtube gốc|youtube|you tube|yt|spotify|brave|cốc cốc|coc coc)\\b"), "")
+                .replace(Regex("\\b(?:youtube music|you tube music|yt music|youtube gốc|youtube|you tube|yt|spotify|brave|cốc cốc|coc coc)\\b"), "")
                 .replace(Regex("^(?:mở|bật|phát|nghe|tìm)\\s+(?:nhạc|bài hát|bài|video|clip)?\\s*"), "")
                 .trim()
 
@@ -1487,6 +1494,7 @@ private fun showNewsDialog() {
                 wantYtMusic -> "com.google.android.apps.youtube.music"
                 wantSpotify -> "com.spotify.music"
                 wantYtOfficial -> "com.google.android.youtube"
+                wantCocCoc -> "com.coccoc.trinhduyet"
                 else -> preferredMusicPkg
             }
 
@@ -1509,11 +1517,11 @@ private fun showNewsDialog() {
                 if (openPlayFromSearch(targetPkg, qMusic)) return ""
             }
 
-            // Tìm videoId đầu tiên ở nền rồi mở thẳng bài hát (không gọi speak() để tránh kích nhầm micro)
-            busy = true
+            // Đưa stopVoice() lên TRƯỚC busy = true để không bị reset busy về false
             cancelIdleTimer()
             stopListening()
             stopVoice()
+            busy = true
             say("Đang tìm và mở \"$qMusic\"...")
             thread {
                 val videoId = fetchFirstYoutubeVideoId(qMusic)
@@ -1535,6 +1543,8 @@ private fun showNewsDialog() {
             }
             return ""
         }
+        return null
+    }
     private fun needsVision(q: String): Boolean {
         val s = q.lowercase()
         val keywords = listOf(
@@ -1545,8 +1555,9 @@ private fun showNewsDialog() {
         return keywords.any { s.contains(it) }
     }
 
-    private fun ask(q: String) {
+   private fun ask(q: String) {
         stopListening()
+        cancelIdleTimer()
         say("Đang xử lý: \"$q\"")
         val done = try { command(q) } catch (e: Exception) { "Không làm được: ${e.message}" }
         if (done != null) {
@@ -1629,10 +1640,12 @@ private fun showNewsDialog() {
                 runOnUiThread {
                     busy = false
                     say("Lỗi Groq: ${e.message}")
-                    if (autoChat) scheduleListen(1200)
+                    if (autoChat) {
+                        resetIdleTimer()
+                        scheduleListen(1200)
+                    }
                 }
             }
-        }
     }
     private fun fixPronunciation(text: String): String {
         return text
@@ -1644,22 +1657,32 @@ private fun showNewsDialog() {
     private fun speak(text: String) {
         if (!ttsReady || tts == null) {
             busy = false
-            if (autoChat) scheduleListen(800)
+            if (autoChat) {
+                resetIdleTimer()
+                scheduleListen(800)
+            }
             return
         }
         speaking = true
-       tts?.speak(fixPronunciation(text), TextToSpeech.QUEUE_FLUSH, null, "jarvis_utt_${System.currentTimeMillis()}")
+        tts?.speak(fixPronunciation(text), TextToSpeech.QUEUE_FLUSH, null, "jarvis_utt_${System.currentTimeMillis()}")
     }
-private fun speakLong(text: String) {
+
+    private fun speakLong(text: String) {
         if (!ttsReady || tts == null) {
             busy = false
-            if (autoChat) scheduleListen(800)
+            if (autoChat) {
+                resetIdleTimer()
+                scheduleListen(800)
+            }
             return
         }
         val chunks = JarvisNews.splitForTts(fixPronunciation(text))
         if (chunks.isEmpty()) {
             busy = false
-            if (autoChat) scheduleListen(800)
+            if (autoChat) {
+                resetIdleTimer()
+                scheduleListen(800)
+            }
             return
         }
         speaking = true
@@ -1669,7 +1692,7 @@ private fun speakLong(text: String) {
             tts?.speak(part, mode, null, uid)
         }
     }
-private fun fetchWeather(place: String?): String {
+    private fun fetchWeather(place: String?): String {
         return try {
             var lat = 21.5942
             var lon = 105.8482
@@ -2344,7 +2367,7 @@ private fun fetchWeather(place: String?): String {
         busy = false
     }
 
-        override fun onResume() {
+      override fun onResume() {
         super.onResume()
         // Đang mở app -> dừng WakeService để giải phóng mic
         stopService(Intent(this, WakeService::class.java))
@@ -2362,10 +2385,13 @@ private fun fetchWeather(place: String?): String {
             startCameraAnalysis()
         }
         updateCamBadge()
-        if (autoChat) scheduleListen(600)
+        if (autoChat) {
+            resetIdleTimer()
+            scheduleListen(600)
+        }
     }
 
-        override fun onNewIntent(intent: Intent) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra("woken_by_service", false)) {
@@ -2374,11 +2400,13 @@ private fun fetchWeather(place: String?): String {
             val msg = "Tôi đang nghe, thưa Ngài."
             say(msg)
             speak(msg)
+            resetIdleTimer()
         }
     }
 
     override fun onPause() {
         isActive = false
+        cancelIdleTimer()
         mainHandler.removeCallbacks(listenRunnable)
         mainHandler.removeCallbacks(captureTimeoutRunnable)
         synchronized(captureLock) {
