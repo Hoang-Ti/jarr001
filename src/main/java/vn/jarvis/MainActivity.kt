@@ -83,7 +83,40 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var autoChat = true
     private var isActive = true
     private var bgWakeEnabled = true
+    private val IDLE_TIMEOUT_MS = 20_000L
+    private var lastUserSpeechTime = 0L
+    private val idleTimeoutRunnable = Runnable {
+        if (!isActive || !autoChat || busy || speaking) return@Runnable
+        val elapsed = System.currentTimeMillis() - lastUserSpeechTime
+        if (elapsed >= IDLE_TIMEOUT_MS) {
+            onIdleTimeout()
+        } else {
+            mainHandler.postDelayed(idleTimeoutRunnable, IDLE_TIMEOUT_MS - elapsed)
+        }
+    }
 
+    private fun resetIdleTimer() {
+        lastUserSpeechTime = System.currentTimeMillis()
+        mainHandler.removeCallbacks(idleTimeoutRunnable)
+        if (isActive && autoChat && !busy && !speaking) {
+            mainHandler.postDelayed(idleTimeoutRunnable, IDLE_TIMEOUT_MS)
+        }
+    }
+
+    private fun cancelIdleTimer() {
+        mainHandler.removeCallbacks(idleTimeoutRunnable)
+    }
+
+    private fun onIdleTimeout() {
+        if (!isActive || !autoChat || busy || speaking) return
+        cancelIdleTimer()
+        stopListening()
+        // Có bật LockService -> khóa & tắt màn hình ngay; chưa bật -> thu gọn app về nền
+        // (Cả 2 đều chạy onPause() và tự bàn giao mic lại cho WakeService)
+        if (!LockService.isEnabled() || !LockService.lockNow()) {
+            moveTaskToBack(true)
+        }
+    }
     // Quản lý CameraX theo yêu cầu (on-demand)
     private var cameraProvider: ProcessCameraProvider? = null
     private var activeCamera: Camera? = null
@@ -584,13 +617,19 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             tts?.setSpeechRate(1.02f)
             tts?.setPitch(0.88f)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) { speaking = true }
+                override fun onStart(utteranceId: String?) {
+                    speaking = true
+                    cancelIdleTimer()
+                }
                 override fun onDone(utteranceId: String?) {
                     if (utteranceId?.startsWith("jarvis_chunk_") == true) return
                     runOnUiThread {
                         speaking = false
                         busy = false
-                        if (autoChat) scheduleListen(500)
+                        if (autoChat) {
+                            resetIdleTimer()
+                            scheduleListen(500)
+                        }
                     }
                 }
                 @Deprecated("Deprecated in Java")
@@ -598,7 +637,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     runOnUiThread {
                         speaking = false
                         busy = false
-                        if (autoChat) scheduleListen(800)
+                        if (autoChat) {
+                            resetIdleTimer()
+                            scheduleListen(800)
+                        }
                     }
                 }
             })
@@ -934,9 +976,13 @@ private fun showNewsDialog() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) {
+            hideSystemBars()
+            if (isActive && autoChat && !busy && !speaking) resetIdleTimer()
+        } else {
+            cancelIdleTimer()
+        }
     }
-
   private fun startSpinning() {
         if (spinAnim == null) {
             spinAnim = ObjectAnimator.ofFloat(imgReactorRing, View.ROTATION, 0f, 360f).apply {
