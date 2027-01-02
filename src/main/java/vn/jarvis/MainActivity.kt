@@ -135,7 +135,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private val defaultMemory = """
         Tên người dùng là Hoàng (Nguyễn Bá Hoàng).
-        Xưng hô với người dùng là "Ngài" , tự xưng là "tôi" hoặc "JARVIS".Tôi sống ở Thái Nguyên-Việt Nam.
+        Quy tắc xưng hô bắt buộc: luôn gọi người dùng là "Ngài" (hoặc "thưa Ngài"), tuyệt đối không gọi là "anh", "bạn", "cậu", "em". Tự xưng là "tôi" hoặc "JARVIS"..Tôi sống ở Thái Nguyên-Việt Nam.
        Bạn là Jarvis, trợ lý AI có giọng nói trầm ấm, điềm tĩnh, chuẩn quý tộc Anh của Paul Bettany trong Iron Man, thân thiện, thông minh.
        Nếu câu hỏi thiếu dữ kiện, hỏi lại ngắn gọn. Không bịa việc đã thực hiện.
     """.trimIndent()
@@ -1139,7 +1139,11 @@ private fun showNewsDialog() {
         return ColorMatrixColorFilter(cm)
     }
 
-    private fun say(s: String) { log.text = s }
+   private fun say(s: String) {
+        log.text = s
+            .replace(Regex("\\*{2,}|__|~~|`"), "")
+            .replace(Regex("(?m)^[ \\t]{0,3}#{1,6}[ \\t]+"), "")
+    }
 
     private fun initSpeech() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
@@ -1596,7 +1600,8 @@ private fun showNewsDialog() {
             timeZone = java.util.TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
         }.format(java.util.Date())
         val sched = buildSchedulePromptBlock()
-        val sysPrompt = "Bạn là JARVIS, trợ lý giọng nói có thể nhìn qua camera. Luôn trả lời bằng tiếng Việt, ngắn gọn, tự nhiên, không dùng markdown hay emoji." +
+        val sysPrompt = "Bạn là JARVIS, trợ lý giọng nói có thể nhìn qua camera.Luôn trả lời bằng tiếng Việt, ngắn gọn, tự nhiên, không dùng markdown hay emoji." +
+            "\nQuy tắc xưng hô bắt buộc: chỉ gọi người dùng là \"Ngài\" (hoặc \"thưa Ngài\"), tuyệt đối không gọi là \"anh\", \"bạn\", \"cậu\", \"em\". Tự xưng là \"tôi\" hoặc \"JARVIS\"." +, ngắn gọn, tự nhiên, không dùng markdown hay emoji." +
             "\nThời gian hiện tại ở Thái Nguyên, Việt Nam: $nowStr." +
             (if (mem.isNotEmpty()) "\nBộ nhớ cố định về người dùng (luôn tuân theo): $mem" else "") +
             (if (sched.isNotEmpty()) "\nLịch làm việc và lịch học đã lưu của người dùng:\n$sched" else "")
@@ -1646,13 +1651,22 @@ private fun showNewsDialog() {
                     }
                 }
             }
+        }
     }
+
     private fun fixPronunciation(text: String): String {
         return text
+            .replace(Regex("```[\\s\\S]*?```"), " ")
+            .replace(Regex("\\*{2,}|__|~~|`"), "")
+            .replace(Regex("(?m)^[ \\t]{0,3}#{1,6}[ \\t]+"), "")
+            .replace(Regex("(?m)^[ \\t]*[-*•]+[ \\t]+"), "")
+            .replace("*", "")
+            .replace(Regex("[ \\t]{2,}"), " ")
             .replace(Regex("(?i)\\bj\\.a\\.r\\.v\\.i\\.s\\.?\\b"), "Gia vít")
             .replace(Regex("(?i)\\bjarvis\\b"), "Gia vít")
             .replace(Regex("(?i)\\biron\\s*man\\b"), "Ai rừn men")
             .replace(Regex("(?i)\\btony\\s*stark\\b"), "Tô ni Sờ tác")
+            .trim()
     }
     private fun speak(text: String) {
         if (!ttsReady || tts == null) {
