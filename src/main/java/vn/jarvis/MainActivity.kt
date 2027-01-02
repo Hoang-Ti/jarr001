@@ -87,13 +87,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val preferredMusicPkg = "com.coccoc.trinhduyet"
     private val IDLE_TIMEOUT_MS = 20_000L
     private var lastUserSpeechTime = 0L
-    private val idleTimeoutRunnable = Runnable {
-        if (!isActive || !autoChat || busy || speaking) return@Runnable
-        val elapsed = System.currentTimeMillis() - lastUserSpeechTime
-        if (elapsed >= IDLE_TIMEOUT_MS) {
-            onIdleTimeout()
-        } else {
-            mainHandler.postDelayed(idleTimeoutRunnable, IDLE_TIMEOUT_MS - elapsed)
+    private val idleTimeoutRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!isActive || !autoChat || busy || speaking) return
+            val elapsed = System.currentTimeMillis() - lastUserSpeechTime
+            if (elapsed >= IDLE_TIMEOUT_MS) {
+                onIdleTimeout()
+            } else {
+                mainHandler.postDelayed(this, IDLE_TIMEOUT_MS - elapsed)
+            }
         }
     }
 
