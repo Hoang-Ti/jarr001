@@ -2226,6 +2226,106 @@ private fun fetchWeather(place: String?): String {
             .setNegativeButton("Hủy") { _, _ -> showScheduleDialog() }
             .show()
     }
+    private fun prepareSwitchToMusic() {
+        cancelIdleTimer()
+        stopListening()
+        stopVoice()
+        musicLaunchMode = true
+        isActive = false
+    }
+
+    private fun openPlayFromSearch(pkg: String, query: String): Boolean {
+        return try {
+            val i = Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage(pkg)
+                putExtra(android.app.SearchManager.QUERY, query)
+                putExtra(android.provider.MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(i)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun openYoutubeTarget(targetPkg: String, query: String, videoId: String?): Boolean {
+        val url = if (!videoId.isNullOrEmpty()) {
+            "https://www.youtube.com/watch?v=$videoId"
+        } else {
+            "https://www.youtube.com/results?search_query=${URLEncoder.encode(query, "UTF-8")}"
+        }
+        val uri = android.net.Uri.parse(url)
+
+        // 1. Mở bằng app ưu tiên (Brave / NewPipe / YouTube ReVanced / YouTube...)
+        try {
+            val i = Intent(Intent.ACTION_VIEW, uri).apply {
+                setPackage(targetPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(i)
+            return true
+        } catch (_: Exception) {}
+
+        // 2. Dự phòng: mở bằng YouTube gốc
+        if (targetPkg != "com.google.android.youtube") {
+            try {
+                val i = Intent(Intent.ACTION_VIEW, uri).apply {
+                    setPackage("com.google.android.youtube")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(i)
+                return true
+            } catch (_: Exception) {}
+        }
+
+        // 3. Dự phòng cuối: app mặc định của hệ thống
+        return try {
+            val i = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(i)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun fetchFirstYoutubeVideoId(query: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val enc = URLEncoder.encode(query, "UTF-8")
+            val url = URL("https://www.youtube.com/results?search_query=$enc")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4000
+                readTimeout = 4000
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36")
+                setRequestProperty("Accept-Language", "vi-VN,vi;q=0.9,en;q=0.8")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val rx = Regex("\"videoId\"\\s*:\\s*\"([a-zA-Z0-9_-]{11})\"")
+            val buf = CharArray(8192)
+            var tail = ""
+            var total = 0
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                while (total < 1_500_000) {
+                    val n = reader.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    val chunk = tail + String(buf, 0, n)
+                    val m = rx.find(chunk)
+                    if (m != null) return m.groupValues[1]
+                    tail = if (chunk.length > 64) chunk.substring(chunk.length - 64) else chunk
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
     private fun post(url: String, key: String, body: JSONObject): ByteArray {
         val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 60000
