@@ -83,6 +83,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var autoChat = true
     private var isActive = true
     private var bgWakeEnabled = true
+    private var musicLaunchMode = false
+    private val preferredMusicPkg = "com.brave.browser"
     private val IDLE_TIMEOUT_MS = 20_000L
     private var lastUserSpeechTime = 0L
     private val idleTimeoutRunnable = Runnable {
@@ -1461,76 +1463,76 @@ private fun showNewsDialog() {
                 return if (cameraLens == CameraSelector.LENS_FACING_FRONT) "Đã chuyển sang camera trước." else "Đã chuyển sang camera sau."
             }
         }
-       // --- MỞ NHẠC / VIDEO TRÊN YOUTUBE & YOUTUBE MUSIC ---
+       // --- MỞ NHẠC ĐÚNG BÀI (TẮT NGHE/ĐỌC, KHÔNG NHẢY LẠI JARVIS) ---
         val hasYtWord = s.contains("youtube") || s.contains("you tube") || s.contains("yt music")
         val wantYtMusic = s.contains("youtube music") || s.contains("yt music")
-        val isMusicIntent = hasYtWord ||
+        val wantSpotify = s.contains("spotify")
+        val wantYtOfficial = s.contains("youtube gốc")
+        val isMusicIntent = hasYtWord || wantSpotify ||
             s.startsWith("mở nhạc") || s.startsWith("bật nhạc") || s.startsWith("phát nhạc") ||
             s.startsWith("nghe nhạc") || s.startsWith("tìm nhạc") ||
             s.startsWith("mở bài ") || s.startsWith("bật bài ") || s.startsWith("phát bài ") ||
             s.startsWith("nghe bài ")
 
         if (isMusicIntent) {
-            var qMusic = s
-                .replace(Regex("\\s*(?:trên|bằng|ở|trong|vào|qua)\\s*(?:app\\s+)?(?:youtube music|you tube music|yt music|youtube|you tube|yt)\\b"), "")
-                .replace(Regex("\\b(?:youtube music|you tube music|yt music|youtube|you tube|yt)\\b"), "")
+            val qMusic = s
+                .replace(Regex("\\s*(?:trên|bằng|ở|trong|vào|qua)\\s*(?:app\\s+)?(?:youtube music|you tube music|yt music|youtube gốc|youtube|you tube|yt|spotify|brave)\\b"), "")
+                .replace(Regex("\\b(?:youtube music|you tube music|yt music|youtube gốc|youtube|you tube|yt|spotify|brave)\\b"), "")
                 .replace(Regex("^(?:mở|bật|phát|nghe|tìm)\\s+(?:nhạc|bài hát|bài|video|clip)?\\s*"), "")
                 .trim()
 
+            val targetPkg = when {
+                wantYtMusic -> "com.google.android.apps.youtube.music"
+                wantSpotify -> "com.spotify.music"
+                wantYtOfficial -> "com.google.android.youtube"
+                else -> preferredMusicPkg
+            }
+
             if (qMusic.isEmpty()) {
-                val pkg = if (wantYtMusic) "com.google.android.apps.youtube.music" else "com.google.android.youtube"
-                val launch = packageManager.getLaunchIntentForPackage(pkg)
+                val launch = packageManager.getLaunchIntentForPackage(targetPkg)
                     ?: packageManager.getLaunchIntentForPackage("com.google.android.youtube")
                 return if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    prepareSwitchToMusic()
                     startActivity(launch)
-                    "Đang mở ${if (wantYtMusic) "YouTube Music" else "YouTube"} cho Ngài."
+                    ""
                 } else {
-                    "Chưa thấy ứng dụng YouTube trên máy."
+                    "Chưa thấy ứng dụng nghe nhạc phù hợp trên máy."
                 }
             }
 
-            // Ưu tiên YouTube Music nếu người dùng nhắc đến (thường tự phát luôn)
-            if (wantYtMusic) {
-                try {
-                    val i = Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
-                        setPackage("com.google.android.apps.youtube.music")
-                        putExtra(android.app.SearchManager.QUERY, qMusic)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            // App nghe nhạc chuyên dụng hỗ trợ lệnh tự phát thẳng bài
+            if (targetPkg == "com.google.android.apps.youtube.music" || targetPkg == "com.spotify.music") {
+                prepareSwitchToMusic()
+                if (openPlayFromSearch(targetPkg, qMusic)) return ""
+            }
+
+            // Tìm videoId đầu tiên ở nền rồi mở thẳng bài hát (không gọi speak() để tránh kích nhầm micro)
+            busy = true
+            cancelIdleTimer()
+            stopListening()
+            stopVoice()
+            say("Đang tìm và mở \"$qMusic\"...")
+            thread {
+                val videoId = fetchFirstYoutubeVideoId(qMusic)
+                runOnUiThread {
+                    busy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    prepareSwitchToMusic()
+                    val opened = openYoutubeTarget(targetPkg, qMusic, videoId)
+                    if (!opened) {
+                        musicLaunchMode = false
+                        isActive = true
+                        say("Không mở được ứng dụng nghe nhạc cho \"$qMusic\".")
+                        if (autoChat) {
+                            resetIdleTimer()
+                            scheduleListen(600)
+                        }
                     }
-                    startActivity(i)
-                    return "Đang mở $qMusic trên YouTube Music."
-                } catch (_: Exception) {}
-            }
-
-            // Mở tìm kiếm trong app YouTube (dự phòng bằng trình duyệt nếu máy chưa cài/bị ẩn)
-            return try {
-                val i = Intent(Intent.ACTION_SEARCH).apply {
-                    setPackage("com.google.android.youtube")
-                    putExtra("query", qMusic)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(i)
-                "Đang tìm $qMusic trên YouTube."
-            } catch (_: Exception) {
-                try {
-                    val enc = java.net.URLEncoder.encode(qMusic, "UTF-8")
-                    startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.youtube.com/results?search_query=$enc")))
-                    "Đang mở kết quả tìm kiếm $qMusic trên YouTube."
-                } catch (_: Exception) {
-                    "Không mở được YouTube trên máy này."
                 }
             }
+            return ""
         }
-        if (s.startsWith("mở ")) {
-            val name = s.removePrefix("mở ").removePrefix("ứng dụng ").trim()
-            val apps = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-            val app = apps.firstOrNull { it.loadLabel(packageManager).toString().lowercase() == name } ?: return null
-            startActivity(packageManager.getLaunchIntentForPackage(app.activityInfo.packageName))
-            return "Đang mở $name."
-        }
-        return null
-    }
-
     private fun needsVision(q: String): Boolean {
         val s = q.lowercase()
         val keywords = listOf(
@@ -2285,10 +2287,17 @@ private fun fetchWeather(place: String?): String {
         }
         stopListening()
         // Thoát app -> bật WakeService nếu đã bật tính năng và đã cấp quyền mic
+        val fromMusic = musicLaunchMode
+        musicLaunchMode = false
         if (bgWakeEnabled &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) {
-            val svc = Intent(this, WakeService::class.java)
+            val svc = Intent(this, WakeService::class.java).apply {
+                if (fromMusic) {
+                    putExtra("start_delay_ms", 5000L)
+                    putExtra("music_guard", true)
+                }
+            }
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                 startForegroundService(svc)
             } else {
@@ -2297,7 +2306,6 @@ private fun fetchWeather(place: String?): String {
         }
         super.onPause()
     }
-
     override fun onDestroy() {
         isActive = false
         mainHandler.removeCallbacksAndMessages(null)
