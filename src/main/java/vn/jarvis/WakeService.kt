@@ -27,6 +27,9 @@ class WakeService : Service() {
     private val clapThreshold = 18000        // tăng từ 10000 để giảm độ nhạy (tối đa 32767)
     private val minGapMs = 180L
     private val maxGapMs = 950L
+    @Volatile private var lastClapTime = 0L
+    private var lastWakeTime = 0L
+    @Volatile private var clapCount = 0
     private var lastClapTime = 0L
     private var lastWakeTime = 0L
     private var clapCount = 0
@@ -116,9 +119,7 @@ class WakeService : Service() {
                     setReferenceCounted(false)
                 }
             }
-            if (wakeLock?.isHeld != true) {
-                wakeLock?.acquire(10 * 60 * 1000L)
-            }
+            wakeLock?.acquire(10 * 60 * 1000L)
         } catch (_: Exception) {
         }
     }
