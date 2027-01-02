@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var isActive = true
     private var bgWakeEnabled = true
     private var musicLaunchMode = false
-    private val preferredMusicPkg = "com.brave.browser"
+    private val preferredMusicPkg = "com.coccoc.trinhduyet"
     private val IDLE_TIMEOUT_MS = 20_000L
     private var lastUserSpeechTime = 0L
     private val idleTimeoutRunnable = Runnable {
