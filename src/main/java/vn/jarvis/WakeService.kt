@@ -23,7 +23,7 @@ class WakeService : Service() {
     private var worker: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
-    private val clapThreshold = 10000        // hạ từ 11500 để bắt búng tay tốt hơn
+    private val clapThreshold = 18000        // tăng từ 10000 để giảm độ nhạy (tối đa 32767)
     private val minGapMs = 180L
     private val maxGapMs = 950L
     private var lastClapTime = 0L
@@ -213,13 +213,17 @@ class WakeService : Service() {
                         }
                         readErrors = 0
 
-                        var peak = 0
+                       var peak = 0
+                        var sumAbs = 0L
                         for (i in 0 until read) {
                             val v = abs(buf[i].toInt())
                             if (v > peak) peak = v
+                            sumAbs += v
                         }
+                        val avg = if (read > 0) sumAbs / read else 0L
+                        val isSharpSound = peak >= clapThreshold && (avg == 0L || peak >= avg * 3)
 
-                        if (peak >= clapThreshold) {
+                        if (isSharpSound) {
                             val now = System.currentTimeMillis()
                             val gap = now - lastClapTime
                             if (gap in minGapMs..maxGapMs && now - lastWakeTime > 4000L) {
