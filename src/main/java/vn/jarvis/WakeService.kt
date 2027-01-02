@@ -28,6 +28,9 @@ class WakeService : Service() {
     private val maxGapMs = 950L
     private var lastClapTime = 0L
     private var lastWakeTime = 0L
+    private var clapCount = 0
+    @Volatile private var pauseListenUntil = 0L
+    @Volatile private var musicGuard = false
     private val notifId = 1001
     private val channelId = "jarvis_wake_channel"
 
@@ -39,7 +42,14 @@ class WakeService : Service() {
             return START_NOT_STICKY
         }
         try {
-            startAsForeground("Vỗ tay 2 cái để đánh thức")
+            val delayMs = intent?.getLongExtra("start_delay_ms", 500L) ?: 500L
+            musicGuard = intent?.getBooleanExtra("music_guard", false) ?: false
+            pauseListenUntil = System.currentTimeMillis() + delayMs
+            lastClapTime = 0L
+            clapCount = 0
+            startAsForeground(
+    if (musicGuard) "Đang chờ gọi dậy (chống nhiễu nhạc)" else "Vỗ tay 2 cái để đánh thức"
+)
         } catch (_: Exception) {
             stopSelf()
             return START_NOT_STICKY
@@ -128,7 +138,7 @@ class WakeService : Service() {
         }
     }
 
-    private fun startListeningLoop() {
+  private fun startListeningLoop() {
         if (running && worker?.isAlive == true) return
         running = true
         worker = thread(name = "JarvisWakeThread") {
@@ -152,6 +162,7 @@ class WakeService : Service() {
             }
 
             var lastLockRenew = 0L
+            val audioManager = getSystemService(AUDIO_SERVICE) as? AudioManager
 
             while (running) {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -187,7 +198,9 @@ class WakeService : Service() {
                         continue
                     }
 
-                    updateNotification("Vỗ tay 2 cái để đánh thức")
+                    updateNotification(
+                        if (musicGuard) "Đang phát nhạc — vỗ 3 cái mạnh để gọi" else "Vỗ tay 2 cái để đánh thức"
+                    )
                     var readErrors = 0
 
                     while (running) {
@@ -213,7 +226,13 @@ class WakeService : Service() {
                         }
                         readErrors = 0
 
-                       var peak = 0
+                        if (nowLoop < pauseListenUntil) continue
+                        val musicPlaying = audioManager?.isMusicActive == true
+                        val effThreshold = if (musicPlaying) maxOf(clapThreshold, 24000) else clapThreshold
+                        val effRatio = if (musicPlaying) 4 else 3
+                        val neededClaps = if (musicPlaying) 3 else 2
+
+                        var peak = 0
                         var sumAbs = 0L
                         for (i in 0 until read) {
                             val v = abs(buf[i].toInt())
@@ -221,17 +240,24 @@ class WakeService : Service() {
                             sumAbs += v
                         }
                         val avg = if (read > 0) sumAbs / read else 0L
-                        val isSharpSound = peak >= clapThreshold && (avg == 0L || peak >= avg * 3)
+                        val isSharpSound = peak >= effThreshold && (avg == 0L || peak >= avg * effRatio)
 
                         if (isSharpSound) {
                             val now = System.currentTimeMillis()
+                            if (now - lastWakeTime <= 5000L) continue
                             val gap = now - lastClapTime
-                            if (gap in minGapMs..maxGapMs && now - lastWakeTime > 4000L) {
-                                lastWakeTime = now
-                                lastClapTime = 0L
-                                wokeUp = true
-                                break
+                            if (gap in minGapMs..maxGapMs) {
+                                clapCount++
+                                lastClapTime = now
+                                if (clapCount >= neededClaps) {
+                                    clapCount = 0
+                                    lastClapTime = 0L
+                                    lastWakeTime = now
+                                    wokeUp = true
+                                    break
+                                }
                             } else if (gap > maxGapMs) {
+                                clapCount = 1
                                 lastClapTime = now
                             }
                         }
@@ -253,10 +279,7 @@ class WakeService : Service() {
                 }
 
                 if (wokeUp && running) {
-                    // Nhả micro rồi mới gọi MainActivity, KHÔNG tự stopSelf() ngay
                     wakeMainActivity()
-                    // Nếu MainActivity mở lên -> onResume() sẽ gọi stopService() tắt dịch vụ.
-                    // Nếu bị hệ thống chặn -> sau 2.5s tự quay lại nghe tiếp.
                     if (!safeSleep(2500L)) break
                 } else if (running) {
                     if (!safeSleep(1500L)) break
@@ -267,7 +290,6 @@ class WakeService : Service() {
             releaseWakeLock()
         }
     }
-
     private fun wakeMainActivity() {
         try {
             val intent = Intent(this, MainActivity::class.java).apply {
